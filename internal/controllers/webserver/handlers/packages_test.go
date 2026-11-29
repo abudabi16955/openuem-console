@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -244,7 +245,7 @@ func TestPackages_APIGetPackages(t *testing.T) {
 
 	cert, _ := generateTestCert(t)
 
-	_, err := model.CreateSelfServicePackage(
+	msiPkg, err := model.CreateSelfServicePackage(
 		t.Context(),
 		"Package 1",
 		"Description 1",
@@ -262,7 +263,7 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	_, err = model.CreateSelfServicePackage(
+	exePkg, err := model.CreateSelfServicePackage(
 		t.Context(),
 		"Mozilla Firefox",
 		"Firefox Browser",
@@ -276,6 +277,42 @@ func TestPackages_APIGetPackages(t *testing.T) {
 		selfservicepackage.ExecutionContextSystem,
 		"",
 		"firefox",
+		true,
+	)
+	require.NoError(t, err)
+
+	zipPkg, err := model.CreateSelfServicePackage(
+		t.Context(),
+		"Archive Package",
+		"ZIP installer",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeZip,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		"/archive.zip",
+		"hash_zip",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		true,
+	)
+	require.NoError(t, err)
+
+	wingetPkg, err := model.CreateSelfServicePackage(
+		t.Context(),
+		"7-Zip",
+		"File archiver",
+		"General",
+		"24.09",
+		selfservicepackage.PackageTypeWinget,
+		selfservicepackage.SourceTypeHTTPS,
+		"7zip.7zip",
+		"",
+		"",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
 		true,
 	)
 	require.NoError(t, err)
@@ -309,6 +346,29 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "Package 1")
 	assert.Contains(t, rec.Body.String(), "data:image/svg+xml;base64,")
 	assert.NotContains(t, rec.Body.String(), "Package Disabled")
+
+	var packages []struct {
+		ID          string `json:"id"`
+		SourceURL   string `json:"source_url"`
+		DownloadURL string `json:"download_url"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &packages))
+	packagesByID := make(map[string]struct {
+		SourceURL   string
+		DownloadURL string
+	}, len(packages))
+	for _, pkg := range packages {
+		packagesByID[pkg.ID] = struct {
+			SourceURL   string
+			DownloadURL string
+		}{pkg.SourceURL, pkg.DownloadURL}
+	}
+
+	for _, pkgID := range []string{msiPkg.ID.String(), exePkg.ID.String(), zipPkg.ID.String()} {
+		assert.Equal(t, "/api/v1/packages/download/"+pkgID, packagesByID[pkgID].DownloadURL)
+	}
+	assert.Equal(t, "7zip.7zip", packagesByID[wingetPkg.ID.String()].SourceURL)
+	assert.Empty(t, packagesByID[wingetPkg.ID.String()].DownloadURL)
 }
 
 func TestPackages_SaveUploadAndValidation(t *testing.T) {

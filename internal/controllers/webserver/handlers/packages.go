@@ -599,6 +599,10 @@ func (h *Handler) APIGetPackages(c echo.Context) error {
 			continue
 		}
 		resolvedIcon := icons.ResolveIconURL(p.Icon, p.Name)
+		downloadURL := ""
+		if p.PackageType != selfservicepackage.PackageTypeWinget {
+			downloadURL = fmt.Sprintf("/api/v1/packages/download/%s", p.ID.String())
+		}
 		response = append(response, PackageResponse{
 			ID:               p.ID.String(),
 			Name:             p.Name,
@@ -614,7 +618,7 @@ func (h *Handler) APIGetPackages(c echo.Context) error {
 			Icon:             resolvedIcon,
 			IconURL:          resolvedIcon,
 			Enabled:          p.Enabled,
-			DownloadURL:      fmt.Sprintf("/api/v1/packages/download/%s", p.ID.String()),
+			DownloadURL:      downloadURL,
 			UpdatedAt:        p.UpdatedAt,
 		})
 	}
