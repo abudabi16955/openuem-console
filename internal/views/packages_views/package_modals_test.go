@@ -3,11 +3,16 @@ package packages_views
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/invopop/ctxi18n"
+	"github.com/labstack/echo/v4"
 	ent "github.com/open-uem/ent"
+	"github.com/open-uem/ent/selfservicepackage"
+	"github.com/open-uem/openuem-console/internal/views/filters"
 	"github.com/open-uem/openuem-console/internal/views/locales"
 	"github.com/open-uem/openuem-console/internal/views/partials"
 	"github.com/stretchr/testify/require"
@@ -42,4 +47,30 @@ func TestDeletePackageModalShowsLinkedProfilesAndDisablesDelete(t *testing.T) {
 	require.Contains(t, rendered.String(), "Locked profile")
 	require.Contains(t, rendered.String(), "delete-package-error-"+pkg.ID.String())
 	require.NotContains(t, rendered.String(), `type="submit"`)
+}
+
+func TestPackagesTableUsesStableColumnsAndThemeBadge(t *testing.T) {
+	require.NoError(t, ctxi18n.LoadWithDefault(locales.Content, "en"))
+	request := httptest.NewRequest(http.MethodGet, "/software/packages?type=exe", nil)
+	ctx, err := ctxi18n.WithLocale(request.Context(), "en")
+	require.NoError(t, err)
+	request = request.WithContext(ctx)
+	e := echo.New()
+	echoContext := e.NewContext(request, httptest.NewRecorder())
+	pkg := &ent.SelfServicePackage{
+		ID: uuid.New(), Name: "Windows package", Category: "General", Enabled: true,
+		PackageType: selfservicepackage.PackageTypeExe, SourceType: selfservicepackage.SourceTypeHTTPS,
+		ExecutionContext: selfservicepackage.ExecutionContextSystem,
+	}
+	pagination := partials.NewPaginationAndSort(10)
+	var rendered bytes.Buffer
+	require.NoError(t, Packages(echoContext, pagination, filters.SelfServicePackageFilter{Type: "exe"}, []*ent.SelfServicePackage{pkg}, nil, map[uuid.UUID][]*ent.Profile{}, 10, &partials.CommonInfo{}).Render(ctx, &rendered))
+	html := rendered.String()
+	require.Contains(t, html, "uk-table-responsive w-full")
+	require.Contains(t, html, `class="w-48"`)
+	require.Contains(t, html, `class="w-36"`)
+	require.Contains(t, html, `class="w-28"`)
+	require.Contains(t, html, `class="w-40 text-right"`)
+	require.Contains(t, html, "uk-badge uk-badge-primary text-xs font-mono\">Windows")
+	require.NotContains(t, html, "bg-sky-700")
 }

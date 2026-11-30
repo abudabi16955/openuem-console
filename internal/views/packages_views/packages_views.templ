@@ -115,38 +115,38 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 							</div>
 						</div>
 						if len(pkgs) > 0 {
-							<table class="uk-table uk-table-divider uk-table-small uk-table-striped uk-table-hover">
+							<table class="uk-table uk-table-divider uk-table-small uk-table-striped uk-table-hover uk-table-responsive w-full">
 								<thead>
 									<tr>
-										<th>
+										<th class="w-48">
 											<div class="flex gap-1 items-center">
 												<span>{ i18n.T(ctx, "packages.name", i18n.Default("Name")) }</span>
 												@partials.SortByColumnIcon(c, p, i18n.T(ctx, "packages.name", i18n.Default("Name")), "name", "alpha", "#main", "outerHTML", "get")
 											</div>
 										</th>
-										<th>
+										<th class="w-36">
 											<div class="flex gap-1 items-center">
 												<span>{ i18n.T(ctx, "packages.category", i18n.Default("Category")) }</span>
 												@partials.SortByColumnIcon(c, p, i18n.T(ctx, "packages.category", i18n.Default("Category")), "category", "alpha", "#main", "outerHTML", "get")
 											</div>
 										</th>
-										<th>{ i18n.T(ctx, "packages.platform", i18n.Default("Platform")) }</th>
-										<th>
+										<th class="w-28">{ i18n.T(ctx, "packages.platform", i18n.Default("Platform")) }</th>
+										<th class="w-28">
 											<div class="flex gap-1 items-center">
 												<span>{ i18n.T(ctx, "packages.package_type", i18n.Default("Type")) }</span>
 												@partials.SortByColumnIcon(c, p, i18n.T(ctx, "packages.package_type", i18n.Default("Type")), "type", "alpha", "#main", "outerHTML", "get")
 											</div>
 										</th>
-										<th>{ i18n.T(ctx, "packages.source_type", i18n.Default("Source")) }</th>
-										<th>{ i18n.T(ctx, "packages.execution_context", i18n.Default("Context")) }</th>
-										<th>{ i18n.T(ctx, "packages.status", i18n.Default("Status")) }</th>
-										<th class="text-right">{ i18n.T(ctx, "Actions", i18n.Default("Actions")) }</th>
+										<th class="w-28">{ i18n.T(ctx, "packages.source_type", i18n.Default("Source")) }</th>
+										<th class="w-28">{ i18n.T(ctx, "packages.execution_context", i18n.Default("Context")) }</th>
+										<th class="w-28">{ i18n.T(ctx, "packages.status", i18n.Default("Status")) }</th>
+										<th class="w-40 text-right">{ i18n.T(ctx, "Actions", i18n.Default("Actions")) }</th>
 									</tr>
 								</thead>
 								<tbody>
 									for _, pkg := range pkgs {
 										<tr>
-											<td class="!align-middle">
+											<td class="w-48 !align-middle">
 												<div class="flex flex-col">
 													<div class="flex items-center gap-2">
 														if pkg.Icon != "" {
@@ -168,20 +168,20 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 													}
 												</div>
 											</td>
-											<td class="!align-middle">
+											<td class="w-36 !align-middle">
 												<span class="uk-badge uk-badge-default text-xs">{ pkg.Category }</span>
 											</td>
-											<td class="!align-middle">
+											<td class="w-28 !align-middle">
 												switch getPackagePlatform(pkg) {
 													case "macOS":
 														<span class="uk-badge bg-zinc-700 text-white text-xs px-2 py-0.5 rounded font-mono">macOS</span>
 													case "Linux":
 														<span class="uk-badge bg-orange-600 text-white text-xs px-2 py-0.5 rounded font-mono">Linux</span>
 													default:
-														<span class="uk-badge bg-sky-700 text-white text-xs px-2 py-0.5 rounded font-mono">Windows</span>
+																<span class="uk-badge uk-badge-primary text-xs font-mono">Windows</span>
 												}
 											</td>
-											<td class="!align-middle">
+											<td class="w-28 !align-middle">
 												switch pkg.PackageType {
 													case selfservicepackage.PackageTypeMsi:
 														<span class="uk-badge bg-blue-600 text-white uppercase text-xs px-2 py-0.5 rounded font-mono">MSI</span>
@@ -193,7 +193,7 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 														<span class="uk-badge bg-emerald-600 text-white uppercase text-xs px-2 py-0.5 rounded font-mono">WINGET</span>
 												}
 											</td>
-											<td class="!align-middle text-xs">
+											<td class="w-28 !align-middle text-xs">
 												if pkg.SourceType == selfservicepackage.SourceTypeUpload {
 													<span class="flex items-center gap-1 text-muted-foreground">
 														<uk-icon icon="hard-drive-upload" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
@@ -206,14 +206,14 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 													</span>
 												}
 											</td>
-											<td class="!align-middle">
+											<td class="w-28 !align-middle">
 												if pkg.ExecutionContext == selfservicepackage.ExecutionContextSystem {
 													<span class="uk-badge bg-slate-200 text-slate-900 border border-slate-300 font-bold text-xs px-2 py-0.5 rounded uppercase font-mono">SYSTEM</span>
 												} else {
 													<span class="uk-badge bg-cyan-700 text-white text-xs px-2 py-0.5 rounded uppercase font-mono">USER</span>
 												}
 											</td>
-											<td class="!align-middle">
+											<td class="w-28 !align-middle">
 												if pkg.Enabled {
 													<span class="flex items-center gap-1 text-green-600 text-xs font-semibold">
 														<span class="w-2 h-2 rounded-full bg-green-500"></span>
@@ -226,7 +226,7 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 													</span>
 												}
 											</td>
-											<td class="!align-middle text-right">
+											<td class="w-40 !align-middle text-right">
 												<div class="flex items-center justify-end gap-2">
 									<button type="button" title={ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) } class="uk-button uk-button-small uk-button-default" uk-toggle={ fmt.Sprintf("target: #assign-package-modal-%s", pkg.ID.String()) }>
 										<uk-icon icon="list-plus" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
