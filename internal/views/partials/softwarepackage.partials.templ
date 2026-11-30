@@ -7,16 +7,22 @@ import (
 )
 
 templ SoftwarePackageDescription(packageID string, packageName string, packageBranch string, packageVerified bool) {
+	{{
+		name := packageName
+		if name == "" {
+			name = packageID
+		}
+	}}
 	<div class="flex items-center gap-4 text-left">
 		<div>
 			<p>
 				if packageBranch != "" {
-					{ fmt.Sprintf("%s (%s)", packageName, packageBranch) }
+					{ fmt.Sprintf("%s (%s)", name, packageBranch) }
 				} else {
-					{ packageName }
+					{ name }
 				}
 			</p>
-			<p class="uk-text-muted uk-text-italic truncate max-w-[200px]" title={ packageID }>
+			<p class="uk-text-muted uk-text-italic uk-text-truncate" style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title={ packageID }>
 				if strings.HasPrefix(packageID, "cask-") {
 					{ strings.TrimPrefix(packageID, "cask-") }
 				} else {
