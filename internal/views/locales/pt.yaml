@@ -1526,6 +1526,13 @@ pt:
     showing: "Mostrando %{firstItem} - %{lastItem} de %{totalItems}"
   packages:
     platform: "Plataforma"
+    assign: "Atribuir ao perfil"
+    assign_action: "Atribuir"
+    delete_blocked: "Este pacote está atribuído a perfis ativos:"
+    invalid_package_id: "ID de pacote inválido"
+    invalid_profile_id: "ID de perfil inválido"
+    assign_failed: "Não foi possível atribuir o pacote ao perfil"
+    assign_unsupported: "Este tipo de pacote não pode ser atribuído a um perfil"
     all_types: "Todos os tipos"
     create_deployment_profile: "Criar perfil de implantação"
     title: "Pacotes de autoatendimento"

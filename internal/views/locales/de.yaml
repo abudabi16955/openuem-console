@@ -1526,6 +1526,13 @@ de:
     showing: "Zeige %{firstItem} - %{lastItem} von %{totalItems}"
   packages:
     platform: "Plattform"
+    assign: "Profil zuweisen"
+    assign_action: "Zuweisen"
+    delete_blocked: "Dieses Paket ist aktiven Profilen zugewiesen:"
+    invalid_package_id: "Ungültige Paket-ID"
+    invalid_profile_id: "Ungültige Profil-ID"
+    assign_failed: "Paket konnte dem Profil nicht zugewiesen werden"
+    assign_unsupported: "Dieser Pakettyp kann keinem Profil zugewiesen werden"
     all_types: "Alle Typen"
     create_deployment_profile: "Bereitstellungsprofil erstellen"
     title: "Self-Service-Pakete"

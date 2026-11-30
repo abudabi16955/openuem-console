@@ -1526,6 +1526,13 @@ fr:
     showing: "Affichage de %{firstItem} - %{lastItem} sur %{totalItems}"
   packages:
     platform: "Plateforme"
+    assign: "Attribuer au profil"
+    assign_action: "Attribuer"
+    delete_blocked: "Ce paquet est attribué à des profils actifs :"
+    invalid_package_id: "ID de paquet non valide"
+    invalid_profile_id: "ID de profil non valide"
+    assign_failed: "Impossible d'attribuer le paquet au profil"
+    assign_unsupported: "Ce type de paquet ne peut pas être attribué à un profil"
     all_types: "Tous les types"
     create_deployment_profile: "Créer un profil de déploiement"
     title: "Paquets en libre-service"

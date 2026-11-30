@@ -6,24 +6,33 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
+	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/openuem-console/internal/icons"
+	"github.com/open-uem/openuem-console/internal/models"
 	"github.com/open-uem/openuem-console/internal/views/filters"
 	"github.com/open-uem/openuem-console/internal/views/packages_views"
 	"github.com/open-uem/openuem-console/internal/views/partials"
 	"github.com/open-uem/utils"
 )
+
+func packageTenantID(commonInfo *partials.CommonInfo) (int, error) {
+	return strconv.Atoi(commonInfo.TenantID)
+}
 
 type SelfServiceNotification struct {
 	Action     string    `json:"action"`
@@ -142,6 +151,10 @@ func (h *Handler) Packages(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
 
 	itemsPerPage, err := h.Model.GetDefaultItemsPerPage()
 	if err != nil {
@@ -158,14 +171,25 @@ func (h *Handler) Packages(c echo.Context) error {
 		Enabled:  c.FormValue("enabled"),
 	}
 
-	p.NItems, err = h.Model.CountSelfServicePackages(c.Request().Context(), f)
+	p.NItems, err = h.Model.CountSelfServicePackagesForTenant(c.Request().Context(), tenantID, f)
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(err.Error(), false))
 	}
 
-	pkgs, err := h.Model.GetSelfServicePackagesByPage(c.Request().Context(), p, f)
+	pkgs, err := h.Model.GetSelfServicePackagesByPageForTenant(c.Request().Context(), tenantID, p, f)
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(err.Error(), false))
+	}
+	profiles, err := h.Model.GetActiveProfilesForPackageTenant(c.Request().Context(), tenantID)
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(err.Error(), false))
+	}
+	linkedProfiles := make(map[uuid.UUID][]*ent.Profile, len(pkgs))
+	for _, pkg := range pkgs {
+		linkedProfiles[pkg.ID], err = h.Model.GetSelfServicePackageProfiles(c.Request().Context(), tenantID, pkg.ID)
+		if err != nil {
+			return RenderError(c, partials.ErrorMessage(err.Error(), false))
+		}
 	}
 
 	for _, pkg := range pkgs {
@@ -174,7 +198,7 @@ func (h *Handler) Packages(c echo.Context) error {
 		}
 	}
 
-	return RenderView(c, packages_views.PackagesIndex(" | Software", packages_views.Packages(c, p, f, pkgs, itemsPerPage, commonInfo), commonInfo))
+	return RenderView(c, packages_views.PackagesIndex(" | Software", packages_views.Packages(c, p, f, pkgs, profiles, linkedProfiles, itemsPerPage, commonInfo), commonInfo))
 }
 
 func (h *Handler) renderPackageModalError(c echo.Context, target string, message string) error {
@@ -188,6 +212,14 @@ func (h *Handler) renderPackageModalError(c echo.Context, target string, message
 
 func (h *Handler) SavePackage(c echo.Context) error {
 	errorTarget := "#new-package-error"
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
 
 	name := strings.TrimSpace(c.FormValue("name"))
 	if name == "" {
@@ -295,8 +327,9 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		icon = resolved
 	}
 
-	createdPkg, err := h.Model.CreateSelfServicePackage(
+	createdPkg, err := h.Model.CreateSelfServicePackageForTenant(
 		c.Request().Context(),
+		tenantID,
 		name,
 		description,
 		category,
@@ -318,17 +351,23 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not create package: %v", err))
 	}
 
-	h.notifySelfServiceUpdate("create", createdPkg.ID.String())
+	_ = createdPkg
 
 	redirectURL := "/software/packages"
-	if commonInfo, err := h.GetCommonInfo(c); err == nil && commonInfo != nil {
-		redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
-	}
+	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
 	c.Response().Header().Set("HX-Redirect", redirectURL)
 	return c.String(http.StatusOK, "")
 }
 
 func (h *Handler) UpdatePackage(c echo.Context) error {
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
 	idStr := c.Param("id")
 	if idStr == "" {
 		idStr = c.FormValue("id")
@@ -346,7 +385,7 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 
 	errorTarget = fmt.Sprintf("#edit-package-error-%s, #edit-package-error", pkgID.String())
 
-	existingPkg, err := h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
+	existingPkg, err := h.Model.GetSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID)
 	if err != nil {
 		return h.renderPackageModalError(c, errorTarget, "Package not found")
 	}
@@ -461,8 +500,9 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 		icon = resolved
 	}
 
-	_, err = h.Model.UpdateSelfServicePackage(
+	_, err = h.Model.UpdateSelfServicePackageForTenant(
 		c.Request().Context(),
+		tenantID,
 		pkgID,
 		name,
 		description,
@@ -482,17 +522,21 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not update package: %v", err))
 	}
 
-	h.notifySelfServiceUpdate("update", pkgID.String())
-
 	redirectURL := "/software/packages"
-	if commonInfo, err := h.GetCommonInfo(c); err == nil && commonInfo != nil {
-		redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
-	}
+	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
 	c.Response().Header().Set("HX-Redirect", redirectURL)
 	return c.String(http.StatusOK, "")
 }
 
 func (h *Handler) DeletePackage(c echo.Context) error {
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
 	idStr := c.Param("id")
 	if idStr == "" {
 		idStr = c.FormValue("id")
@@ -503,24 +547,41 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 		return RenderError(c, partials.ErrorMessage("Invalid package ID", false))
 	}
 
-	existingPkg, err := h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
-	if err == nil && existingPkg != nil {
-		if existingPkg.FilePath != "" {
-			_ = os.Remove(existingPkg.FilePath)
-		}
-	}
-
-	if err := h.Model.DeleteSelfServicePackage(c.Request().Context(), pkgID); err != nil {
+	if _, err := h.Model.DeleteSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID, h.getPackagesDir()); err != nil {
 		return RenderError(c, partials.ErrorMessage(fmt.Sprintf("Could not delete package: %v", err), false))
 	}
 
-	h.notifySelfServiceUpdate("delete", pkgID.String())
-
 	redirectURL := "/software/packages"
-	if commonInfo, err := h.GetCommonInfo(c); err == nil && commonInfo != nil {
-		redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
-	}
+	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
 	c.Response().Header().Set("HX-Redirect", redirectURL)
+	return c.String(http.StatusOK, "")
+}
+
+func (h *Handler) AssignPackage(c echo.Context) error {
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
+	packageID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")), false))
+	}
+	profileID, err := strconv.Atoi(c.FormValue("profile_id"))
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_profile_id", i18n.Default("Invalid profile ID")), false))
+	}
+	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID); err != nil {
+		message := i18n.T(c.Request().Context(), "packages.assign_failed", i18n.Default("Could not assign package to profile"))
+		if errors.Is(err, models.ErrPackageAssignmentUnsupported) {
+			message = i18n.T(c.Request().Context(), "packages.assign_unsupported", i18n.Default("This package type cannot be assigned to a profile"))
+		}
+		return RenderError(c, partials.ErrorMessage(message, false))
+	}
+	c.Response().Header().Set("HX-Redirect", partials.GetNavigationUrl(commonInfo, "/software/packages"))
 	return c.String(http.StatusOK, "")
 }
 

@@ -1532,6 +1532,13 @@ en:
     showing: "Showing %{firstItem} - %{lastItem} of %{totalItems}"
   packages:
     platform: "Platform"
+    assign: "Assign to profile"
+    assign_action: "Assign"
+    delete_blocked: "This package is assigned to active profiles:"
+    invalid_package_id: "Invalid package ID"
+    invalid_profile_id: "Invalid profile ID"
+    assign_failed: "Could not assign package to profile"
+    assign_unsupported: "This package type cannot be assigned to a profile"
     all_types: "All Types"
     create_deployment_profile: "Create Deployment Profile"
     title: "Self-Service Packages"

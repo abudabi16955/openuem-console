@@ -1526,6 +1526,13 @@ ca:
     showing: "Mostrant %{firstItem} - %{lastItem} de %{totalItems}"
   packages:
     platform: "Plataforma"
+    assign: "Assigna al perfil"
+    assign_action: "Assigna"
+    delete_blocked: "Aquest paquet està assignat a perfils actius:"
+    invalid_package_id: "ID de paquet no vàlid"
+    invalid_profile_id: "ID de perfil no vàlid"
+    assign_failed: "No s'ha pogut assignar el paquet al perfil"
+    assign_unsupported: "Aquest tipus de paquet no es pot assignar a un perfil"
     all_types: "Tots els tipus"
     create_deployment_profile: "Crea un perfil de desplegament"
     title: "Paquets d'autoservei"

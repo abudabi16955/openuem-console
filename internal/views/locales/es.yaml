@@ -1526,6 +1526,13 @@ es:
     showing: "Mostrando %{firstItem} - %{lastItem} de %{totalItems}"
   packages:
     platform: "Plataforma"
+    assign: "Asignar al perfil"
+    assign_action: "Asignar"
+    delete_blocked: "Este paquete está asignado a perfiles activos:"
+    invalid_package_id: "ID de paquete no válido"
+    invalid_profile_id: "ID de perfil no válido"
+    assign_failed: "No se pudo asignar el paquete al perfil"
+    assign_unsupported: "Este tipo de paquete no se puede asignar a un perfil"
     all_types: "Todos los tipos"
     create_deployment_profile: "Crear perfil de despliegue"
     title: "Paquetes de autoservicio"

@@ -2,10 +2,12 @@ package packages_views
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
+	"github.com/google/uuid"
 	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/openuem-console/internal/views/filters"
@@ -39,7 +41,7 @@ func getPackagePlatform(pkg *ent.SelfServicePackage) string {
 	return "Windows"
 }
 
-templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServicePackageFilter, pkgs []*ent.SelfServicePackage, itemsPerPage int, commonInfo *partials.CommonInfo) {
+templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServicePackageFilter, pkgs []*ent.SelfServicePackage, profiles []*ent.Profile, linkedProfiles map[uuid.UUID][]*ent.Profile, itemsPerPage int, commonInfo *partials.CommonInfo) {
 	@partials.Header(c, []partials.Breadcrumb{{Title: i18n.T(ctx, "Software", i18n.Default("Software")), Url: string(templ.URL(partials.GetNavigationUrl(commonInfo, "/software")))}, {Title: i18n.T(ctx, "software.tabs.packages", i18n.Default("Packages")), Url: string(templ.URL(partials.GetNavigationUrl(commonInfo, "/software/packages")))}}, commonInfo)
 	<main class="grid flex-1 items-start gap-4 p-4 sm:px-6 sm:py-0 md:gap-8">
 		<div id="error" class="hidden"></div>
@@ -226,6 +228,9 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 											</td>
 											<td class="!align-middle text-right">
 												<div class="flex items-center justify-end gap-2">
+									<button type="button" title={ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) } class="uk-button uk-button-small uk-button-default" uk-toggle={ fmt.Sprintf("target: #assign-package-modal-%s", pkg.ID.String()) }>
+										<uk-icon icon="list-plus" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
+									</button>
 													if pkg.SourceType == selfservicepackage.SourceTypeUpload && pkg.FilePath != "" {
 														<a
 															href={ templ.URL(fmt.Sprintf("/api/v1/packages/download/%s", pkg.ID.String())) }
@@ -254,7 +259,8 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 													</button>
 												</div>
 												@EditPackageModal(pkg, commonInfo)
-												@DeletePackageModal(pkg, commonInfo)
+								@AssignPackageModal(pkg, profiles, commonInfo)
+								@DeletePackageModal(pkg, linkedProfiles[pkg.ID], commonInfo)
 											</td>
 										</tr>
 									}
@@ -692,7 +698,25 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 	</div>
 }
 
-templ DeletePackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonInfo) {
+templ AssignPackageModal(pkg *ent.SelfServicePackage, profiles []*ent.Profile, commonInfo *partials.CommonInfo) {
+	<div id={ fmt.Sprintf("assign-package-modal-%s", pkg.ID.String()) } uk-modal>
+		<div class="uk-modal-dialog uk-margin-auto-vertical">
+			<form hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/software/packages/%s/assign", pkg.ID.String())))) }>
+				<div class="uk-modal-header"><h3 class="uk-modal-title">{ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) }</h3></div>
+				<div class="uk-modal-body">
+					<select name="profile_id" class="uk-select" required>
+						for _, profile := range profiles {
+							<option value={ strconv.Itoa(profile.ID) }>{ profile.Name }</option>
+						}
+					</select>
+				</div>
+				<div class="uk-modal-footer text-right"><button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel") }</button><button class="uk-button uk-button-primary" type="submit">{ i18n.T(ctx, "packages.assign_action", i18n.Default("Assign")) }</button></div>
+			</form>
+		</div>
+	</div>
+}
+
+templ DeletePackageModal(pkg *ent.SelfServicePackage, linkedProfiles []*ent.Profile, commonInfo *partials.CommonInfo) {
 	{{
 		modalID := fmt.Sprintf("delete-package-modal-%s", pkg.ID.String())
 	}}
@@ -713,15 +737,26 @@ templ DeletePackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.Commo
 					</h3>
 				</div>
 				<div class="uk-modal-body">
+					if len(linkedProfiles) > 0 {
+						<p class="text-red-600">{ i18n.T(ctx, "packages.delete_blocked", i18n.Default("This package is assigned to active profiles:")) }</p>
+						<ul>
+							for _, profile := range linkedProfiles {
+								<li>{ profile.Name }</li>
+							}
+						</ul>
+					} else {
 					<p class="dark:text-white">{ i18n.T(ctx, "packages.confirm_delete", i18n.Default("Are you sure you want to delete this package?")) }</p>
 					<p class="font-bold text-sm mt-2 dark:text-white">{ pkg.Name }</p>
+					}
 				</div>
 				<div class="uk-modal-footer text-right flex justify-end gap-2">
 					<button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel", i18n.Default("Cancel")) }</button>
-					<button class="uk-button uk-button-danger flex items-center gap-2" type="submit">
-						<uk-icon icon="trash-2" custom-class="h-4 w-4" uk-cloak></uk-icon>
-						<span>{ i18n.T(ctx, "Delete", i18n.Default("Delete")) }</span>
-					</button>
+					if len(linkedProfiles) == 0 {
+						<button class="uk-button uk-button-danger flex items-center gap-2" type="submit">
+							<uk-icon icon="trash-2" custom-class="h-4 w-4" uk-cloak></uk-icon>
+							<span>{ i18n.T(ctx, "Delete", i18n.Default("Delete")) }</span>
+						</button>
+					}
 				</div>
 			</form>
 		</div>
