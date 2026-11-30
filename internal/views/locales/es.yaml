@@ -1534,6 +1534,8 @@ es:
     assign_failed: "No se pudo asignar el paquete al perfil"
     assign_unsupported: "Este tipo de paquete no se puede asignar a un perfil"
     already_assigned: "Este paquete ya está asignado al perfil seleccionado"
+    source_missing: "El origen del paquete es obligatorio antes de asignarlo"
+    source_invalid: "La URL de origen del paquete no es válida"
     delete_failed: "No se pudo eliminar el paquete"
     delete_in_use: "Este paquete está asignado a uno o más perfiles"
     profile: "Perfil"

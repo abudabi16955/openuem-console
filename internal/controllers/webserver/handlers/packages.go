@@ -582,7 +582,7 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 
 	pkgID, err := uuid.Parse(idStr)
 	if err != nil {
-		return h.renderPackageModalError(c, "#delete-package-error", i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")))
+		return h.renderPackageModalError(c, "#error", i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")))
 	}
 
 	if _, err := h.Model.DeleteSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID, h.getPackagesDir()); err != nil {
@@ -616,12 +616,17 @@ func (h *Handler) AssignPackage(c echo.Context) error {
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_profile_id", i18n.Default("Invalid profile ID")), false))
 	}
-	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID); err != nil {
+	downloadURL := fmt.Sprintf("%s/api/v1/packages/download/%s", h.getConsoleURL(), packageID)
+	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID, downloadURL); err != nil {
 		message := i18n.T(c.Request().Context(), "packages.assign_failed", i18n.Default("Could not assign package to profile"))
 		if errors.Is(err, models.ErrPackageAssignmentUnsupported) {
 			message = i18n.T(c.Request().Context(), "packages.assign_unsupported", i18n.Default("This package type cannot be assigned to a profile"))
 		} else if errors.Is(err, models.ErrPackageAlreadyAssigned) {
 			message = i18n.T(c.Request().Context(), "packages.already_assigned", i18n.Default("This package is already assigned to the selected profile"))
+		} else if errors.Is(err, models.ErrPackageSourceMissing) {
+			message = i18n.T(c.Request().Context(), "packages.source_missing", i18n.Default("The package source is required before assignment"))
+		} else if errors.Is(err, models.ErrPackageSourceInvalid) {
+			message = i18n.T(c.Request().Context(), "packages.source_invalid", i18n.Default("The package source URL is invalid"))
 		}
 		return h.renderPackageModalError(c, fmt.Sprintf("#assign-package-error-%s", packageID), message)
 	}

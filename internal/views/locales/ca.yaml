@@ -1534,6 +1534,8 @@ ca:
     assign_failed: "No s'ha pogut assignar el paquet al perfil"
     assign_unsupported: "Aquest tipus de paquet no es pot assignar a un perfil"
     already_assigned: "Aquest paquet ja està assignat al perfil seleccionat"
+    source_missing: "Cal indicar l'origen del paquet abans d'assignar-lo"
+    source_invalid: "L'URL d'origen del paquet no és vàlida"
     delete_failed: "No s'ha pogut eliminar el paquet"
     delete_in_use: "Aquest paquet està assignat a un o més perfils"
     profile: "Perfil"

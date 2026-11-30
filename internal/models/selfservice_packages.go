@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/uuid"
 	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/predicate"
@@ -24,6 +27,8 @@ var (
 	ErrPackageAssignmentUnsupported = errors.New("package type cannot be represented by a profile task")
 	ErrPackageInUse                 = errors.New("package is assigned to one or more profiles")
 	ErrPackageAlreadyAssigned       = errors.New("package is already assigned to this profile")
+	ErrPackageSourceMissing         = errors.New("package source is required")
+	ErrPackageSourceInvalid         = errors.New("package source URL is invalid")
 )
 
 func packageTenantPredicate(tenantID int) predicate.SelfServicePackage {
@@ -287,12 +292,30 @@ func (m *Model) GetActiveProfilesForPackageTenant(ctx context.Context, tenantID 
 }
 
 // AssignSelfServicePackageToProfile creates one declarative task atomically.
-func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID, profileID int, packageID uuid.UUID) error {
+func (m *Model) lockPackageQuery(query *ent.SelfServicePackageQuery) *ent.SelfServicePackageQuery {
+	if m.Dialect == dialect.Postgres {
+		query.Modify(func(selector *entsql.Selector) { applyPackageRowLock(selector, m.Dialect) })
+	}
+	return query
+}
+
+func applyPackageRowLock(selector *entsql.Selector, databaseDialect string) {
+	if databaseDialect == dialect.Postgres {
+		selector.ForUpdate()
+	}
+}
+
+func validPackageURL(value string) bool {
+	parsed, err := url.ParseRequestURI(value)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+}
+
+func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID, profileID int, packageID uuid.UUID, downloadURL string) error {
 	tx, err := m.Client.Tx(ctx)
 	if err != nil {
 		return err
 	}
-	pkg, err := tx.SelfServicePackage.Query().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID)).Only(ctx)
+	pkg, err := m.lockPackageQuery(tx.SelfServicePackage.Query().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID))).Only(ctx)
 	if err != nil {
 		return rollback(tx, err)
 	}
@@ -313,9 +336,22 @@ func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID,
 	}
 	switch pkg.PackageType {
 	case selfservicepackage.PackageTypeWinget:
+		if strings.TrimSpace(pkg.SourceURL) == "" {
+			return rollback(tx, ErrPackageSourceMissing)
+		}
 		create.SetType(task.TypeWingetInstall).SetPackageID(pkg.SourceURL).SetPackageName(pkg.Name).SetPackageVersion(pkg.Version).SetPackageLatest(pkg.Version == "")
 	case selfservicepackage.PackageTypeMsi:
-		create.SetType(task.TypeMsiInstall).SetMsiPath(pkg.FilePath).SetMsiFileHash(pkg.ChecksumSha256).SetMsiFileHashAlg(task.MsiFileHashAlgSHA256).SetMsiArguments(pkg.SilentArgs)
+		msiURL := pkg.SourceURL
+		if pkg.SourceType == selfservicepackage.SourceTypeUpload {
+			msiURL = downloadURL
+		}
+		if strings.TrimSpace(msiURL) == "" {
+			return rollback(tx, ErrPackageSourceMissing)
+		}
+		if !validPackageURL(msiURL) {
+			return rollback(tx, ErrPackageSourceInvalid)
+		}
+		create.SetType(task.TypeMsiInstall).SetMsiPath(msiURL).SetMsiArguments(pkg.SilentArgs)
 	default:
 		return rollback(tx, ErrPackageAssignmentUnsupported)
 	}
@@ -438,13 +474,24 @@ func CanonicalManagedPackageFile(managedDir, candidate string) (string, error) {
 	return resolved, nil
 }
 
+func (m *Model) restoreQuarantinedPackage(quarantined, canonicalPath string, cause error) error {
+	restore := os.Rename
+	if m.RestorePackageFile != nil {
+		restore = m.RestorePackageFile
+	}
+	if err := restore(quarantined, canonicalPath); err != nil {
+		return errors.Join(cause, fmt.Errorf("restore quarantined package %q: %w", quarantined, err))
+	}
+	return cause
+}
+
 // DeleteSelfServicePackageForTenant prevents linked deletion and only removes files under managedDir.
 func (m *Model) DeleteSelfServicePackageForTenant(ctx context.Context, tenantID int, packageID uuid.UUID, managedDir string) ([]*ent.Profile, error) {
 	tx, err := m.Client.Tx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	pkg, err := tx.SelfServicePackage.Query().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID)).Only(ctx)
+	pkg, err := m.lockPackageQuery(tx.SelfServicePackage.Query().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID))).Only(ctx)
 	if err != nil {
 		return nil, rollback(tx, err)
 	}
@@ -465,25 +512,43 @@ func (m *Model) DeleteSelfServicePackageForTenant(ctx context.Context, tenantID 
 		return linked, rollback(tx, ErrPackageInUse)
 	}
 	var quarantined string
+	var canonicalPath string
 	if pkg.FilePath != "" {
 		path, err := CanonicalManagedPackageFile(managedDir, pkg.FilePath)
 		if err != nil {
 			return nil, rollback(tx, err)
 		}
-		quarantined = path + ".deleting-" + uuid.NewString()
+		canonicalPath = path
+		quarantined = canonicalPath + ".deleting-" + uuid.NewString()
 		if err := os.Rename(path, quarantined); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, rollback(tx, err)
+		}
+	}
+	if m.BeforePackageDelete != nil {
+		if err := m.BeforePackageDelete(); err != nil {
+			if quarantined != "" {
+				err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
+			}
 			return nil, rollback(tx, err)
 		}
 	}
 	if _, err := tx.SelfServicePackage.Delete().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID)).Exec(ctx); err != nil {
 		if quarantined != "" {
-			_ = os.Rename(quarantined, pkg.FilePath)
+			err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
 		}
 		return nil, rollback(tx, err)
 	}
+	if m.BeforePackageCommit != nil {
+		if err := m.BeforePackageCommit(); err != nil {
+			if quarantined != "" {
+				err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
+			}
+			return nil, rollback(tx, err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		if quarantined != "" {
-			_ = os.Rename(quarantined, pkg.FilePath)
+			err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
 		}
 		return nil, err
 	}

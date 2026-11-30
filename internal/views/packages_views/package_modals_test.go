@@ -1,0 +1,45 @@
+package packages_views
+
+import (
+	"bytes"
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/invopop/ctxi18n"
+	ent "github.com/open-uem/ent"
+	"github.com/open-uem/openuem-console/internal/views/locales"
+	"github.com/open-uem/openuem-console/internal/views/partials"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAssignPackageModalEmptyAndActiveProfiles(t *testing.T) {
+	require.NoError(t, ctxi18n.LoadWithDefault(locales.Content, "en"))
+	ctx, err := ctxi18n.WithLocale(context.Background(), "en")
+	require.NoError(t, err)
+	pkg := &ent.SelfServicePackage{ID: uuid.New()}
+	common := &partials.CommonInfo{}
+
+	var empty bytes.Buffer
+	require.NoError(t, AssignPackageModal(pkg, nil, common).Render(ctx, &empty))
+	require.Contains(t, empty.String(), "No active profiles are available")
+	require.Contains(t, empty.String(), "disabled")
+	require.Contains(t, empty.String(), "assign-package-error-"+pkg.ID.String())
+
+	var active bytes.Buffer
+	require.NoError(t, AssignPackageModal(pkg, []*ent.Profile{{ID: 7, Name: "Workstations"}}, common).Render(ctx, &active))
+	require.Contains(t, active.String(), "Workstations")
+	require.Contains(t, active.String(), `for="assign-profile-`+pkg.ID.String()+`"`)
+}
+
+func TestDeletePackageModalShowsLinkedProfilesAndDisablesDelete(t *testing.T) {
+	require.NoError(t, ctxi18n.LoadWithDefault(locales.Content, "en"))
+	ctx, err := ctxi18n.WithLocale(context.Background(), "en")
+	require.NoError(t, err)
+	pkg := &ent.SelfServicePackage{ID: uuid.New(), Name: "Managed package"}
+	var rendered bytes.Buffer
+	require.NoError(t, DeletePackageModal(pkg, []*ent.Profile{{ID: 9, Name: "Locked profile"}}, &partials.CommonInfo{}).Render(ctx, &rendered))
+	require.Contains(t, rendered.String(), "Locked profile")
+	require.Contains(t, rendered.String(), "delete-package-error-"+pkg.ID.String())
+	require.NotContains(t, rendered.String(), `type="submit"`)
+}

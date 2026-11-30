@@ -1534,6 +1534,8 @@ no:
     assign_failed: "Kunne ikke tilordne pakken til profilen"
     assign_unsupported: "Denne pakketypen kan ikke tilordnes en profil"
     already_assigned: "Denne pakken er allerede tilordnet den valgte profilen"
+    source_missing: "Pakkekilden må angis før tilordning"
+    source_invalid: "Pakkens kilde-URL er ugyldig"
     delete_failed: "Kunne ikke slette pakken"
     delete_in_use: "Denne pakken er tilordnet én eller flere profiler"
     profile: "Profil"

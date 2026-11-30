@@ -1534,6 +1534,8 @@ de:
     assign_failed: "Paket konnte dem Profil nicht zugewiesen werden"
     assign_unsupported: "Dieser Pakettyp kann keinem Profil zugewiesen werden"
     already_assigned: "Dieses Paket ist dem ausgewählten Profil bereits zugewiesen"
+    source_missing: "Vor der Zuweisung ist eine Paketquelle erforderlich"
+    source_invalid: "Die URL der Paketquelle ist ungültig"
     delete_failed: "Paket konnte nicht gelöscht werden"
     delete_in_use: "Dieses Paket ist einem oder mehreren Profilen zugewiesen"
     profile: "Profil"

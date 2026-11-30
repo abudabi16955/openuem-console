@@ -1534,6 +1534,8 @@ fr:
     assign_failed: "Impossible d'attribuer le paquet au profil"
     assign_unsupported: "Ce type de paquet ne peut pas être attribué à un profil"
     already_assigned: "Ce paquet est déjà attribué au profil sélectionné"
+    source_missing: "La source du paquet est requise avant son attribution"
+    source_invalid: "L'URL source du paquet n'est pas valide"
     delete_failed: "Impossible de supprimer le paquet"
     delete_in_use: "Ce paquet est attribué à un ou plusieurs profils"
     profile: "Profil"

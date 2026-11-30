@@ -551,6 +551,18 @@ func TestPackages_SaveUploadAndValidation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, remaining)
 	})
+
+	t.Run("invalid delete ID targets existing page error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/packages/not-a-uuid", nil).WithContext(initLocalesForTest(t))
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues("not-a-uuid")
+		c.Set("csrf", "test-csrf")
+		require.NoError(t, h.DeletePackage(c))
+		assert.Equal(t, "#error", rec.Header().Get("HX-Retarget"))
+		assert.Contains(t, rec.Body.String(), "Invalid package ID")
+	})
 }
 
 func TestPackages_CustomIconPersistenceAndPriority(t *testing.T) {
