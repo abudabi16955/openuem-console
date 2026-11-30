@@ -699,18 +699,24 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 }
 
 templ AssignPackageModal(pkg *ent.SelfServicePackage, profiles []*ent.Profile, commonInfo *partials.CommonInfo) {
+	{{ errorID := fmt.Sprintf("assign-package-error-%s", pkg.ID.String()) }}
 	<div id={ fmt.Sprintf("assign-package-modal-%s", pkg.ID.String()) } uk-modal>
 		<div class="uk-modal-dialog uk-margin-auto-vertical">
-			<form hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/software/packages/%s/assign", pkg.ID.String())))) }>
+			<form hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/software/packages/%s/assign", pkg.ID.String())))) } hx-target={ fmt.Sprintf("#%s", errorID) } hx-swap="innerHTML">
 				<div class="uk-modal-header"><h3 class="uk-modal-title">{ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) }</h3></div>
 				<div class="uk-modal-body">
-					<select name="profile_id" class="uk-select" required>
+					<div id={ errorID } role="alert" aria-live="polite"></div>
+					<label for={ fmt.Sprintf("assign-profile-%s", pkg.ID.String()) } class="uk-form-label">{ i18n.T(ctx, "packages.profile", i18n.Default("Profile")) }</label>
+					<select id={ fmt.Sprintf("assign-profile-%s", pkg.ID.String()) } name="profile_id" class="uk-select" required disabled?={ len(profiles) == 0 }>
 						for _, profile := range profiles {
 							<option value={ strconv.Itoa(profile.ID) }>{ profile.Name }</option>
 						}
 					</select>
+					if len(profiles) == 0 {
+						<p class="text-sm text-muted-foreground mt-2">{ i18n.T(ctx, "packages.no_active_profiles", i18n.Default("No active profiles are available")) }</p>
+					}
 				</div>
-				<div class="uk-modal-footer text-right"><button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel") }</button><button class="uk-button uk-button-primary" type="submit">{ i18n.T(ctx, "packages.assign_action", i18n.Default("Assign")) }</button></div>
+				<div class="uk-modal-footer text-right"><button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel") }</button><button class="uk-button uk-button-primary" type="submit" disabled?={ len(profiles) == 0 }>{ i18n.T(ctx, "packages.assign_action", i18n.Default("Assign")) }</button></div>
 			</form>
 		</div>
 	</div>
@@ -719,14 +725,15 @@ templ AssignPackageModal(pkg *ent.SelfServicePackage, profiles []*ent.Profile, c
 templ DeletePackageModal(pkg *ent.SelfServicePackage, linkedProfiles []*ent.Profile, commonInfo *partials.CommonInfo) {
 	{{
 		modalID := fmt.Sprintf("delete-package-modal-%s", pkg.ID.String())
+		errorID := fmt.Sprintf("delete-package-error-%s", pkg.ID.String())
 	}}
 	<div id={ modalID } uk-modal>
 		<div class="uk-modal-dialog uk-margin-auto-vertical">
 			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
 			<form
 				hx-delete={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/packages/%s", pkg.ID.String())))) }
-				hx-target="#main"
-				hx-swap="outerHTML"
+				hx-target={ fmt.Sprintf("#%s", errorID) }
+				hx-swap="innerHTML"
 				hx-on::after-request={ templ.ComponentScript{Call: fmt.Sprintf("if (event.detail.successful) UIkit.modal('#%s').hide()", modalID)} }
 			>
 				<input type="hidden" name="id" value={ pkg.ID.String() } />
@@ -737,6 +744,7 @@ templ DeletePackageModal(pkg *ent.SelfServicePackage, linkedProfiles []*ent.Prof
 					</h3>
 				</div>
 				<div class="uk-modal-body">
+					<div id={ errorID } role="alert" aria-live="polite"></div>
 					if len(linkedProfiles) > 0 {
 						<p class="text-red-600">{ i18n.T(ctx, "packages.delete_blocked", i18n.Default("This package is assigned to active profiles:")) }</p>
 						<ul>

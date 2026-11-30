@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -506,6 +507,28 @@ func TestPackages_SaveUploadAndValidation(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), "Package name is required")
 		assert.Contains(t, rec.Header().Get("HX-Retarget"), "edit-package-error")
 		assert.Equal(t, "innerHTML", rec.Header().Get("HX-Reswap"))
+	})
+
+	t.Run("assign package and keep duplicate error in modal", func(t *testing.T) {
+		pkg := model.Client.SelfServicePackage.Query().OnlyX(t.Context())
+		profile := model.Client.Profile.Create().SetName("Deployment").AddTenantIDs(defaultTenant.ID).SaveX(t.Context())
+		form := url.Values{"profile_id": {strconv.Itoa(profile.ID)}}
+		request := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/software/packages/"+pkg.ID.String()+"/assign", strings.NewReader(form.Encode())).WithContext(initLocalesForTest(t))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+			c.SetParamNames("id")
+			c.SetParamValues(pkg.ID.String())
+			c.Set("csrf", "test-csrf")
+			require.NoError(t, h.AssignPackage(c))
+			return rec
+		}
+		assert.Equal(t, "/tenant/1/software/packages", request().Header().Get("HX-Redirect"))
+		duplicate := request()
+		assert.Contains(t, duplicate.Body.String(), "already assigned")
+		assert.Equal(t, "#assign-package-error-"+pkg.ID.String(), duplicate.Header().Get("HX-Retarget"))
+		model.Client.Task.Delete().ExecX(t.Context())
 	})
 
 	t.Run("delete package", func(t *testing.T) {

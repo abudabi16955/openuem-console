@@ -23,9 +23,8 @@ import (
 var (
 	ErrPackageAssignmentUnsupported = errors.New("package type cannot be represented by a profile task")
 	ErrPackageInUse                 = errors.New("package is assigned to one or more profiles")
+	ErrPackageAlreadyAssigned       = errors.New("package is already assigned to this profile")
 )
-
-const selfServiceTaskMarker = "selfservice:"
 
 func packageTenantPredicate(tenantID int) predicate.SelfServicePackage {
 	if tenantID == -1 {
@@ -306,7 +305,12 @@ func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID,
 		return rollback(tx, err)
 	}
 	create := tx.Task.Create().SetName(pkg.Name).SetProfileID(prof.ID).SetAgentType(task.AgentTypeWindows).
-		SetOrder(order + 1).SetPackageBranch(selfServiceTaskMarker + pkg.ID.String())
+		SetOrder(order + 1).SetSelfServicePackageID(pkg.ID)
+	if exists, err := tx.Task.Query().Where(task.HasProfileWith(profile.ID(prof.ID)), task.HasSelfServicePackageWith(selfservicepackage.ID(pkg.ID))).Exist(ctx); err != nil {
+		return rollback(tx, err)
+	} else if exists {
+		return rollback(tx, ErrPackageAlreadyAssigned)
+	}
 	switch pkg.PackageType {
 	case selfservicepackage.PackageTypeWinget:
 		create.SetType(task.TypeWingetInstall).SetPackageID(pkg.SourceURL).SetPackageName(pkg.Name).SetPackageVersion(pkg.Version).SetPackageLatest(pkg.Version == "")
@@ -322,45 +326,162 @@ func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID,
 }
 
 func (m *Model) GetSelfServicePackageProfiles(ctx context.Context, tenantID int, packageID uuid.UUID) ([]*ent.Profile, error) {
-	if _, err := m.GetSelfServicePackageForTenant(ctx, tenantID, packageID); err != nil {
-		return nil, err
-	}
-	return m.Client.Profile.Query().Where(profileTenantPredicate(tenantID), profile.HasTasksWith(task.PackageBranchEQ(selfServiceTaskMarker+packageID.String()))).Order(ent.Asc(profile.FieldName)).All(ctx)
-}
-
-// DeleteSelfServicePackageForTenant prevents linked deletion and only removes files under managedDir.
-func (m *Model) DeleteSelfServicePackageForTenant(ctx context.Context, tenantID int, packageID uuid.UUID, managedDir string) ([]*ent.Profile, error) {
-	linked, err := m.GetSelfServicePackageProfiles(ctx, tenantID, packageID)
-	if err != nil {
-		return nil, err
-	}
-	if len(linked) > 0 {
-		return linked, ErrPackageInUse
-	}
 	pkg, err := m.GetSelfServicePackageForTenant(ctx, tenantID, packageID)
 	if err != nil {
 		return nil, err
 	}
+	return m.Client.Profile.Query().Where(profileTenantPredicate(tenantID), profile.HasTasksWith(packageTaskPredicate(pkg))).Order(ent.Asc(profile.FieldName)).All(ctx)
+}
+
+// GetSelfServicePackageProfilesBatch loads all linked profiles in one task query.
+// Legacy MSI/WinGet tasks are included until existing installations are backfilled.
+func (m *Model) GetSelfServicePackageProfilesBatch(ctx context.Context, tenantID int, packages []*ent.SelfServicePackage) (map[uuid.UUID][]*ent.Profile, error) {
+	result := make(map[uuid.UUID][]*ent.Profile, len(packages))
+	if len(packages) == 0 {
+		return result, nil
+	}
+	predicates := make([]predicate.Task, 0, len(packages))
+	for _, pkg := range packages {
+		result[pkg.ID] = nil
+		predicates = append(predicates, packageTaskPredicate(pkg))
+	}
+	linkedTasks, err := m.Client.Task.Query().Where(task.HasProfileWith(profileTenantPredicate(tenantID)), task.Or(predicates...)).WithProfile().WithSelfServicePackage().All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]map[int]bool, len(packages))
+	for _, linkedTask := range linkedTasks {
+		prof := linkedTask.Edges.Profile
+		if prof == nil {
+			continue
+		}
+		for _, pkg := range packages {
+			matches := linkedTask.Edges.SelfServicePackage != nil && linkedTask.Edges.SelfServicePackage.ID == pkg.ID
+			if !matches && pkg.PackageType == selfservicepackage.PackageTypeMsi {
+				matches = linkedTask.Type == task.TypeMsiInstall && pkg.FilePath != "" && linkedTask.MsiPath == pkg.FilePath
+			}
+			if !matches && pkg.PackageType == selfservicepackage.PackageTypeWinget {
+				matches = linkedTask.Type == task.TypeWingetInstall && pkg.SourceURL != "" && linkedTask.PackageID == pkg.SourceURL
+			}
+			if matches {
+				if seen[pkg.ID] == nil {
+					seen[pkg.ID] = map[int]bool{}
+				}
+				if !seen[pkg.ID][prof.ID] {
+					result[pkg.ID] = append(result[pkg.ID], prof)
+					seen[pkg.ID][prof.ID] = true
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+func packageTaskPredicate(pkg *ent.SelfServicePackage) predicate.Task {
+	linked := task.HasSelfServicePackageWith(selfservicepackage.ID(pkg.ID))
+	legacy := legacyPackageTaskPredicate(pkg)
+	if legacy != nil {
+		return task.Or(linked, legacy)
+	}
+	return linked
+}
+
+func legacyPackageTaskPredicate(pkg *ent.SelfServicePackage) predicate.Task {
+	switch pkg.PackageType {
+	case selfservicepackage.PackageTypeMsi:
+		if pkg.FilePath != "" {
+			return task.And(task.TypeEQ(task.TypeMsiInstall), task.MsiPathEQ(pkg.FilePath))
+		}
+	case selfservicepackage.PackageTypeWinget:
+		if pkg.SourceURL != "" {
+			return task.And(task.TypeEQ(task.TypeWingetInstall), task.PackageIDEQ(pkg.SourceURL))
+		}
+	}
+	return nil
+}
+
+func CanonicalManagedPackageFile(managedDir, candidate string) (string, error) {
+	root, err := filepath.Abs(managedDir)
+	if err != nil {
+		return "", err
+	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return "", fmt.Errorf("managed package directory is not a real directory")
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	path, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("package file is not a regular file")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("package file is outside managed directory")
+	}
+	return resolved, nil
+}
+
+// DeleteSelfServicePackageForTenant prevents linked deletion and only removes files under managedDir.
+func (m *Model) DeleteSelfServicePackageForTenant(ctx context.Context, tenantID int, packageID uuid.UUID, managedDir string) ([]*ent.Profile, error) {
+	tx, err := m.Client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pkg, err := tx.SelfServicePackage.Query().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID)).Only(ctx)
+	if err != nil {
+		return nil, rollback(tx, err)
+	}
+	linked, err := tx.Profile.Query().Where(profileTenantPredicate(tenantID), profile.HasTasksWith(packageTaskPredicate(pkg))).Order(ent.Asc(profile.FieldName)).All(ctx)
+	if err != nil {
+		return nil, rollback(tx, err)
+	}
+	linkedTask := task.HasSelfServicePackageWith(selfservicepackage.ID(pkg.ID))
+	allRelated := linkedTask
+	if legacy := legacyPackageTaskPredicate(pkg); legacy != nil {
+		allRelated = task.Or(linkedTask, task.And(task.HasProfileWith(profileTenantPredicate(tenantID)), legacy))
+	}
+	inUse, err := tx.Task.Query().Where(allRelated).Exist(ctx)
+	if err != nil {
+		return nil, rollback(tx, err)
+	}
+	if inUse {
+		return linked, rollback(tx, ErrPackageInUse)
+	}
 	var quarantined string
 	if pkg.FilePath != "" {
-		root, err := filepath.Abs(managedDir)
+		path, err := CanonicalManagedPackageFile(managedDir, pkg.FilePath)
 		if err != nil {
-			return nil, err
-		}
-		path, err := filepath.Abs(pkg.FilePath)
-		if err != nil {
-			return nil, err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return nil, fmt.Errorf("package file is outside managed directory")
+			return nil, rollback(tx, err)
 		}
 		quarantined = path + ".deleting-" + uuid.NewString()
 		if err := os.Rename(path, quarantined); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, rollback(tx, err)
 		}
 	}
-	if _, err := m.Client.SelfServicePackage.Delete().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID)).Exec(ctx); err != nil {
+	if _, err := tx.SelfServicePackage.Delete().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID)).Exec(ctx); err != nil {
+		if quarantined != "" {
+			_ = os.Rename(quarantined, pkg.FilePath)
+		}
+		return nil, rollback(tx, err)
+	}
+	if err := tx.Commit(); err != nil {
 		if quarantined != "" {
 			_ = os.Rename(quarantined, pkg.FilePath)
 		}

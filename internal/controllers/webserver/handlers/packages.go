@@ -20,7 +20,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
-	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/openuem-console/internal/icons"
 	"github.com/open-uem/openuem-console/internal/models"
@@ -184,12 +183,9 @@ func (h *Handler) Packages(c echo.Context) error {
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(err.Error(), false))
 	}
-	linkedProfiles := make(map[uuid.UUID][]*ent.Profile, len(pkgs))
-	for _, pkg := range pkgs {
-		linkedProfiles[pkg.ID], err = h.Model.GetSelfServicePackageProfiles(c.Request().Context(), tenantID, pkg.ID)
-		if err != nil {
-			return RenderError(c, partials.ErrorMessage(err.Error(), false))
-		}
+	linkedProfiles, err := h.Model.GetSelfServicePackageProfilesBatch(c.Request().Context(), tenantID, pkgs)
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(err.Error(), false))
 	}
 
 	for _, pkg := range pkgs {
@@ -208,6 +204,22 @@ func (h *Handler) renderPackageModalError(c echo.Context, target string, message
 	c.Response().Header().Set("HX-Retarget", target)
 	c.Response().Header().Set("HX-Reswap", "innerHTML")
 	return packages_views.PackageModalError(message).Render(c.Request().Context(), c.Response().Writer)
+}
+
+func (h *Handler) newPackageUploadPath(filename string) (string, error) {
+	dir := h.getPackagesDir()
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("package directory is not a real directory")
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, fmt.Sprintf("%s_%s", uuid.NewString(), filepath.Base(filename))), nil
 }
 
 func (h *Handler) SavePackage(c echo.Context) error {
@@ -257,6 +269,12 @@ func (h *Handler) SavePackage(c echo.Context) error {
 	}
 
 	filePath := ""
+	uploadCommitted := false
+	defer func() {
+		if filePath != "" && !uploadCommitted {
+			_ = os.Remove(filePath)
+		}
+	}()
 	if sourceType == selfservicepackage.SourceTypeUpload {
 		file, err := c.FormFile("file")
 		if err != nil {
@@ -285,19 +303,25 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		}
 		defer src.Close()
 
-		destFilename := fmt.Sprintf("%s_%s", uuid.New().String(), filepath.Base(file.Filename))
-		destPath := filepath.Join(h.getPackagesDir(), destFilename)
-		dst, err := os.Create(destPath)
+		destPath, err := h.newPackageUploadPath(file.Filename)
 		if err != nil {
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
-		defer dst.Close()
+		dst, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
+		}
 
 		hasher := sha256.New()
 		writer := io.MultiWriter(dst, hasher)
 		if _, err := io.Copy(writer, src); err != nil {
+			_ = dst.Close()
 			os.Remove(destPath)
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not write package file: %v", err))
+		}
+		if err := dst.Close(); err != nil {
+			os.Remove(destPath)
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
 
 		// Checksum is 100% computed by server after upload
@@ -345,11 +369,9 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		enabled,
 	)
 	if err != nil {
-		if filePath != "" {
-			os.Remove(filePath)
-		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not create package: %v", err))
 	}
+	uploadCommitted = true
 
 	_ = createdPkg
 
@@ -426,6 +448,13 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	}
 
 	filePath := existingPkg.FilePath
+	newFilePath := ""
+	updateCommitted := false
+	defer func() {
+		if newFilePath != "" && !updateCommitted {
+			_ = os.Remove(newFilePath)
+		}
+	}()
 	if checksum == "" {
 		checksum = existingPkg.ChecksumSha256
 	}
@@ -454,28 +483,31 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 		}
 		defer src.Close()
 
-		destFilename := fmt.Sprintf("%s_%s", uuid.New().String(), filepath.Base(file.Filename))
-		destPath := filepath.Join(h.getPackagesDir(), destFilename)
-		dst, err := os.Create(destPath)
+		destPath, err := h.newPackageUploadPath(file.Filename)
 		if err != nil {
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
-		defer dst.Close()
+		dst, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
+		}
 
 		hasher := sha256.New()
 		writer := io.MultiWriter(dst, hasher)
 		if _, err := io.Copy(writer, src); err != nil {
+			_ = dst.Close()
 			os.Remove(destPath)
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not write package file: %v", err))
+		}
+		if err := dst.Close(); err != nil {
+			os.Remove(destPath)
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
 
 		// Compute sha256 100% on server
 		calcChecksum := hex.EncodeToString(hasher.Sum(nil))
-		if existingPkg.FilePath != "" && existingPkg.FilePath != destPath {
-			_ = os.Remove(existingPkg.FilePath)
-		}
-
 		filePath = destPath
+		newFilePath = destPath
 		checksum = calcChecksum
 	}
 
@@ -521,6 +553,12 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	if err != nil {
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not update package: %v", err))
 	}
+	updateCommitted = true
+	if newFilePath != "" && existingPkg.FilePath != "" && existingPkg.FilePath != newFilePath {
+		if oldPath, err := models.CanonicalManagedPackageFile(h.getPackagesDir(), existingPkg.FilePath); err == nil {
+			_ = os.Remove(oldPath)
+		}
+	}
 
 	redirectURL := "/software/packages"
 	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
@@ -544,11 +582,15 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 
 	pkgID, err := uuid.Parse(idStr)
 	if err != nil {
-		return RenderError(c, partials.ErrorMessage("Invalid package ID", false))
+		return h.renderPackageModalError(c, "#delete-package-error", i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")))
 	}
 
 	if _, err := h.Model.DeleteSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID, h.getPackagesDir()); err != nil {
-		return RenderError(c, partials.ErrorMessage(fmt.Sprintf("Could not delete package: %v", err), false))
+		message := i18n.T(c.Request().Context(), "packages.delete_failed", i18n.Default("Could not delete package"))
+		if errors.Is(err, models.ErrPackageInUse) {
+			message = i18n.T(c.Request().Context(), "packages.delete_in_use", i18n.Default("This package is assigned to one or more profiles"))
+		}
+		return h.renderPackageModalError(c, fmt.Sprintf("#delete-package-error-%s", pkgID), message)
 	}
 
 	redirectURL := "/software/packages"
@@ -578,8 +620,10 @@ func (h *Handler) AssignPackage(c echo.Context) error {
 		message := i18n.T(c.Request().Context(), "packages.assign_failed", i18n.Default("Could not assign package to profile"))
 		if errors.Is(err, models.ErrPackageAssignmentUnsupported) {
 			message = i18n.T(c.Request().Context(), "packages.assign_unsupported", i18n.Default("This package type cannot be assigned to a profile"))
+		} else if errors.Is(err, models.ErrPackageAlreadyAssigned) {
+			message = i18n.T(c.Request().Context(), "packages.already_assigned", i18n.Default("This package is already assigned to the selected profile"))
 		}
-		return RenderError(c, partials.ErrorMessage(message, false))
+		return h.renderPackageModalError(c, fmt.Sprintf("#assign-package-error-%s", packageID), message)
 	}
 	c.Response().Header().Set("HX-Redirect", partials.GetNavigationUrl(commonInfo, "/software/packages"))
 	return c.String(http.StatusOK, "")
