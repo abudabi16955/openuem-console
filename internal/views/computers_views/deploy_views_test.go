@@ -30,23 +30,23 @@ func TestDeploymentsTable_StructureModalsOutsideTableAndFallback(t *testing.T) {
 	now := time.Now()
 	deployments := []*ent.Deployment{
 		{
-			ID:          42,
-			PackageID:   "pkg-uuid-1234-5678-90ab",
-			Name:        "", // empty name, should fallback to PackageID
-			Failed:      true,
-			MoreInfo:    "Fatal error: installation failed due to dependency conflict",
-			Installed:   time.Time{},
-			Updated:     time.Time{},
-			Verified:    true,
+			ID:        42,
+			PackageID: "pkg-uuid-1234-5678-90ab",
+			Name:      "", // empty name, should fallback to PackageID
+			Failed:    true,
+			MoreInfo:  "Fatal error: installation failed due to dependency conflict",
+			Installed: time.Time{},
+			Updated:   time.Time{},
+			Verified:  true,
 		},
 		{
-			ID:          43,
-			PackageID:   "pkg-uuid-normal",
-			Name:        "Firefox",
-			Failed:      false,
-			Installed:   now,
-			Updated:     now,
-			Verified:    false,
+			ID:        43,
+			PackageID: "pkg-uuid-normal",
+			Name:      "Firefox",
+			Failed:    false,
+			Installed: now,
+			Updated:   now,
+			Verified:  false,
 		},
 	}
 
