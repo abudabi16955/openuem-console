@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 
 	"github.com/google/uuid"
@@ -79,5 +80,6 @@ func TestPackagesTableUsesStableColumnsAndThemeBadge(t *testing.T) {
 	require.Contains(t, html, "uk-badge uk-badge-secondary text-xs font-mono\">macOS")
 	require.Contains(t, html, "uk-badge uk-badge-secondary text-xs font-mono\">Linux")
 	require.NotContains(t, html, "class=\"uk-badge bg-")
+	require.NotRegexp(t, regexp.MustCompile(`class="[^"]*uk-badge[^"]*bg-[^"]*"`), html)
 	require.NotContains(t, html, "uk-badge-default")
 }
