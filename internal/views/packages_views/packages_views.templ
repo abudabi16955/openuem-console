@@ -169,14 +169,14 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 												</div>
 											</td>
 											<td class="w-36 !align-middle">
-												<span class="uk-badge uk-badge-default text-xs">{ pkg.Category }</span>
+												<span class="uk-badge uk-badge-secondary text-xs">{ pkg.Category }</span>
 											</td>
 											<td class="w-28 !align-middle">
 												switch getPackagePlatform(pkg) {
 													case "macOS":
-														<span class="uk-badge bg-zinc-700 text-white text-xs px-2 py-0.5 rounded font-mono">macOS</span>
+														<span class="uk-badge uk-badge-secondary text-xs font-mono">macOS</span>
 													case "Linux":
-														<span class="uk-badge bg-orange-600 text-white text-xs px-2 py-0.5 rounded font-mono">Linux</span>
+														<span class="uk-badge uk-badge-secondary text-xs font-mono">Linux</span>
 													default:
 																<span class="uk-badge uk-badge-primary text-xs font-mono">Windows</span>
 												}
@@ -184,13 +184,13 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 											<td class="w-28 !align-middle">
 												switch pkg.PackageType {
 													case selfservicepackage.PackageTypeMsi:
-														<span class="uk-badge bg-blue-600 text-white uppercase text-xs px-2 py-0.5 rounded font-mono">MSI</span>
+														<span class="uk-badge uk-badge-primary uppercase text-xs font-mono">MSI</span>
 													case selfservicepackage.PackageTypeExe:
-														<span class="uk-badge bg-amber-400 text-zinc-950 font-bold uppercase text-xs px-2 py-0.5 rounded font-mono">EXE</span>
+														<span class="uk-badge uk-badge-secondary font-bold uppercase text-xs font-mono">EXE</span>
 													case selfservicepackage.PackageTypeZip:
-														<span class="uk-badge bg-purple-600 text-white uppercase text-xs px-2 py-0.5 rounded font-mono">ZIP/SCRIPT</span>
+														<span class="uk-badge uk-badge-secondary uppercase text-xs font-mono">ZIP/SCRIPT</span>
 													case selfservicepackage.PackageTypeWinget:
-														<span class="uk-badge bg-emerald-600 text-white uppercase text-xs px-2 py-0.5 rounded font-mono">WINGET</span>
+														<span class="uk-badge uk-badge-primary uppercase text-xs font-mono">WINGET</span>
 												}
 											</td>
 											<td class="w-28 !align-middle text-xs">
@@ -208,9 +208,9 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 											</td>
 											<td class="w-28 !align-middle">
 												if pkg.ExecutionContext == selfservicepackage.ExecutionContextSystem {
-													<span class="uk-badge bg-slate-200 text-slate-900 border border-slate-300 font-bold text-xs px-2 py-0.5 rounded uppercase font-mono">SYSTEM</span>
+													<span class="uk-badge uk-badge-secondary font-bold text-xs uppercase font-mono">SYSTEM</span>
 												} else {
-													<span class="uk-badge bg-cyan-700 text-white text-xs px-2 py-0.5 rounded uppercase font-mono">USER</span>
+													<span class="uk-badge uk-badge-primary text-xs uppercase font-mono">USER</span>
 												}
 											</td>
 											<td class="w-28 !align-middle">

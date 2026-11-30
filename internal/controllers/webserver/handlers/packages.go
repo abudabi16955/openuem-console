@@ -3,7 +3,6 @@ package handlers
 import (
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
+	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/openuem-console/internal/icons"
 	"github.com/open-uem/openuem-console/internal/models"
@@ -38,6 +38,12 @@ type SelfServiceNotification struct {
 	PackageID  string    `json:"package_id,omitempty"`
 	ConsoleURL string    `json:"console_url,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
+}
+
+type packageRequestIdentity struct {
+	Session  bool
+	AgentID  string
+	TenantID int
 }
 
 func (h *Handler) getPackagesDir() string {
@@ -89,59 +95,36 @@ func (h *Handler) notifySelfServiceUpdate(action string, packageID string) {
 	}
 }
 
-func (h *Handler) isAuthorizedForPackageDownload(c echo.Context) bool {
+func (h *Handler) authenticatePackageRequest(c echo.Context) (*packageRequestIdentity, bool) {
 	// 1. Check Console Session
 	if h.SessionManager != nil && h.SessionManager.Manager != nil {
 		uid := h.SessionManager.Manager.GetString(c.Request().Context(), "uid")
 		if uid != "" {
 			if user, err := h.Model.GetUserById(uid); err == nil && user != nil {
-				return true
+				return &packageRequestIdentity{Session: true}, true
 			}
 		}
 	}
 
 	// 2. Check mTLS peer certificate
-	var cert *x509.Certificate
-	if c.Request().TLS != nil && len(c.Request().TLS.PeerCertificates) > 0 {
-		cert = c.Request().TLS.PeerCertificates[0]
-	} else {
-		clientEncodedCert := c.Request().Header.Get("Client-Cert")
-		if clientEncodedCert != "" {
-			cleanBase64 := ""
-			if strings.Contains(clientEncodedCert, "BEGIN CERTIFICATE") {
-				cleanBase64 = strings.TrimPrefix(clientEncodedCert, ":-----BEGIN CERTIFICATE----- ")
-				cleanBase64 = strings.TrimSuffix(cleanBase64, " -----END CERTIFICATE-----:")
-				cleanBase64 = strings.ReplaceAll(cleanBase64, " ", "")
-			} else {
-				cleanBase64 = strings.Trim(clientEncodedCert, ":")
-			}
-			decoded, err := base64.StdEncoding.DecodeString(cleanBase64)
-			if err == nil {
-				cert, _ = x509.ParseCertificate(decoded)
-			}
-		}
+	if h.CACertPath == "" || c.Request().TLS == nil || len(c.Request().TLS.PeerCertificates) == 0 {
+		return nil, false
 	}
-
-	if cert != nil {
-		if h.CACertPath != "" {
-			caCert, err := utils.ReadPEMCertificate(h.CACertPath)
-			if err == nil && caCert != nil {
-				trustedCAPool := x509.NewCertPool()
-				trustedCAPool.AddCert(caCert)
-				vOpts := x509.VerifyOptions{
-					Roots:     trustedCAPool,
-					KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-				}
-				if _, err := cert.Verify(vOpts); err == nil {
-					return true
-				}
-			}
-		} else {
-			return true
-		}
+	cert := c.Request().TLS.PeerCertificates[0]
+	caCert, err := utils.ReadPEMCertificate(h.CACertPath)
+	if err != nil || caCert == nil {
+		return nil, false
 	}
-
-	return false
+	trustedCAPool := x509.NewCertPool()
+	trustedCAPool.AddCert(caCert)
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: trustedCAPool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return nil, false
+	}
+	agentID, tenantID, err := h.Model.AuthenticatePackageAgent(c.Request().Context(), cert.SerialNumber.Int64())
+	if err != nil {
+		return nil, false
+	}
+	return &packageRequestIdentity{AgentID: agentID, TenantID: tenantID}, true
 }
 
 func (h *Handler) Packages(c echo.Context) error {
@@ -582,7 +565,7 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 
 	pkgID, err := uuid.Parse(idStr)
 	if err != nil {
-		return h.renderPackageModalError(c, "#error", i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")))
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")), false))
 	}
 
 	if _, err := h.Model.DeleteSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID, h.getPackagesDir()); err != nil {
@@ -616,8 +599,7 @@ func (h *Handler) AssignPackage(c echo.Context) error {
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_profile_id", i18n.Default("Invalid profile ID")), false))
 	}
-	downloadURL := fmt.Sprintf("%s/api/v1/packages/download/%s", h.getConsoleURL(), packageID)
-	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID, downloadURL); err != nil {
+	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID); err != nil {
 		message := i18n.T(c.Request().Context(), "packages.assign_failed", i18n.Default("Could not assign package to profile"))
 		if errors.Is(err, models.ErrPackageAssignmentUnsupported) {
 			message = i18n.T(c.Request().Context(), "packages.assign_unsupported", i18n.Default("This package type cannot be assigned to a profile"))
@@ -635,7 +617,8 @@ func (h *Handler) AssignPackage(c echo.Context) error {
 }
 
 func (h *Handler) DownloadPackage(c echo.Context) error {
-	if !h.isAuthorizedForPackageDownload(c) {
+	identity, authorized := h.authenticatePackageRequest(c)
+	if !authorized {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized: valid console session or agent mTLS certificate required")
 	}
 
@@ -645,7 +628,15 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid package ID")
 	}
 
-	pkg, err := h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
+	var pkg *ent.SelfServicePackage
+	if identity.Session {
+		pkg, err = h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
+	} else {
+		pkg, err = h.Model.GetSelfServicePackageForTenant(c.Request().Context(), identity.TenantID, pkgID)
+		if err == nil && !h.Model.AgentCanDownloadSelfServicePackage(c.Request().Context(), identity.AgentID, identity.TenantID, pkgID) {
+			return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
+		}
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 	}
@@ -675,11 +666,18 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 }
 
 func (h *Handler) APIGetPackages(c echo.Context) error {
-	if !h.isAuthorizedForPackageDownload(c) {
+	identity, authorized := h.authenticatePackageRequest(c)
+	if !authorized {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 	}
 
-	pkgs, err := h.Model.GetAllSelfServicePackages(c.Request().Context())
+	var pkgs []*ent.SelfServicePackage
+	var err error
+	if identity.Session {
+		pkgs, err = h.Model.GetAllSelfServicePackages(c.Request().Context())
+	} else {
+		pkgs, err = h.Model.GetSelfServicePackagesForTenant(c.Request().Context(), identity.TenantID)
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Could not retrieve packages: %v", err))
 	}

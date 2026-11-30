@@ -62,9 +62,13 @@ func TestPackagesTableUsesStableColumnsAndThemeBadge(t *testing.T) {
 		PackageType: selfservicepackage.PackageTypeExe, SourceType: selfservicepackage.SourceTypeHTTPS,
 		ExecutionContext: selfservicepackage.ExecutionContextSystem,
 	}
+	msi := &ent.SelfServicePackage{ID: uuid.New(), Name: "MSI utility", Category: "General", Enabled: true, PackageType: selfservicepackage.PackageTypeMsi, SourceType: selfservicepackage.SourceTypeHTTPS, ExecutionContext: selfservicepackage.ExecutionContextUser}
+	winget := &ent.SelfServicePackage{ID: uuid.New(), Name: "Winget helper", Category: "General", Enabled: true, PackageType: selfservicepackage.PackageTypeWinget, SourceType: selfservicepackage.SourceTypeHTTPS, ExecutionContext: selfservicepackage.ExecutionContextSystem}
+	zipPackage := &ent.SelfServicePackage{ID: uuid.New(), Name: "macOS archive", Category: "General", Enabled: true, PackageType: selfservicepackage.PackageTypeZip, SourceType: selfservicepackage.SourceTypeHTTPS, ExecutionContext: selfservicepackage.ExecutionContextUser}
+	linuxPackage := &ent.SelfServicePackage{ID: uuid.New(), Name: "Linux archive", Category: "General", Enabled: true, PackageType: selfservicepackage.PackageTypeZip, SourceType: selfservicepackage.SourceTypeHTTPS, ExecutionContext: selfservicepackage.ExecutionContextSystem}
 	pagination := partials.NewPaginationAndSort(10)
 	var rendered bytes.Buffer
-	require.NoError(t, Packages(echoContext, pagination, filters.SelfServicePackageFilter{Type: "exe"}, []*ent.SelfServicePackage{pkg}, nil, map[uuid.UUID][]*ent.Profile{}, 10, &partials.CommonInfo{}).Render(ctx, &rendered))
+	require.NoError(t, Packages(echoContext, pagination, filters.SelfServicePackageFilter{Type: "exe"}, []*ent.SelfServicePackage{pkg, msi, winget, zipPackage, linuxPackage}, nil, map[uuid.UUID][]*ent.Profile{}, 10, &partials.CommonInfo{}).Render(ctx, &rendered))
 	html := rendered.String()
 	require.Contains(t, html, "uk-table-responsive w-full")
 	require.Contains(t, html, `class="w-48"`)
@@ -72,5 +76,8 @@ func TestPackagesTableUsesStableColumnsAndThemeBadge(t *testing.T) {
 	require.Contains(t, html, `class="w-28"`)
 	require.Contains(t, html, `class="w-40 text-right"`)
 	require.Contains(t, html, "uk-badge uk-badge-primary text-xs font-mono\">Windows")
-	require.NotContains(t, html, "bg-sky-700")
+	require.Contains(t, html, "uk-badge uk-badge-secondary text-xs font-mono\">macOS")
+	require.Contains(t, html, "uk-badge uk-badge-secondary text-xs font-mono\">Linux")
+	require.NotContains(t, html, "class=\"uk-badge bg-")
+	require.NotContains(t, html, "uk-badge-default")
 }

@@ -8,20 +8,58 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/uuid"
 	ent "github.com/open-uem/ent"
+	"github.com/open-uem/ent/agent"
+	"github.com/open-uem/ent/certificate"
 	"github.com/open-uem/ent/predicate"
 	"github.com/open-uem/ent/profile"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/ent/site"
+	"github.com/open-uem/ent/tag"
 	"github.com/open-uem/ent/task"
 	"github.com/open-uem/ent/tenant"
 	"github.com/open-uem/openuem-console/internal/views/filters"
 	"github.com/open-uem/openuem-console/internal/views/partials"
 )
+
+func (m *Model) AuthenticatePackageAgent(ctx context.Context, serial int64) (string, int, error) {
+	cert, err := m.Client.Certificate.Query().Where(certificate.ID(serial), certificate.TypeEQ(certificate.TypeAgent), certificate.ExpiryGT(time.Now())).Only(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	endpoint, err := m.Client.Agent.Query().Where(agent.ID(cert.UID), agent.AgentStatusEQ(agent.AgentStatusEnabled)).WithSite(func(q *ent.SiteQuery) { q.WithTenant() }).Only(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	if len(endpoint.Edges.Site) != 1 || endpoint.Edges.Site[0].Edges.Tenant == nil {
+		return "", 0, errors.New("agent tenant scope is invalid")
+	}
+	return endpoint.ID, endpoint.Edges.Site[0].Edges.Tenant.ID, nil
+}
+
+func (m *Model) AgentCanDownloadSelfServicePackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID) bool {
+	endpoint, err := m.Client.Agent.Query().Where(agent.ID(agentID), agent.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID)))).WithSite().WithTags().Only(ctx)
+	if err != nil || len(endpoint.Edges.Site) != 1 {
+		return false
+	}
+	tagIDs := make([]int, 0, len(endpoint.Edges.Tags))
+	for _, endpointTag := range endpoint.Edges.Tags {
+		tagIDs = append(tagIDs, endpointTag.ID)
+	}
+	applicable := profile.And(profileTenantPredicate(tenantID), profile.Disabled(false), profile.HasTasksWith(task.HasSelfServicePackageWith(selfservicepackage.ID(packageID))))
+	if len(tagIDs) > 0 {
+		applicable = profile.And(applicable, profile.Or(profile.ApplyToAll(true), profile.HasTagsWith(tag.IDIn(tagIDs...))))
+	} else {
+		applicable = profile.And(applicable, profile.ApplyToAll(true))
+	}
+	exists, err := m.Client.Profile.Query().Where(applicable).Exist(ctx)
+	return err == nil && exists
+}
 
 var (
 	ErrPackageAssignmentUnsupported = errors.New("package type cannot be represented by a profile task")
@@ -310,7 +348,7 @@ func validPackageURL(value string) bool {
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
 }
 
-func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID, profileID int, packageID uuid.UUID, downloadURL string) error {
+func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID, profileID int, packageID uuid.UUID) error {
 	tx, err := m.Client.Tx(ctx)
 	if err != nil {
 		return err
@@ -342,13 +380,17 @@ func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID,
 		create.SetType(task.TypeWingetInstall).SetPackageID(pkg.SourceURL).SetPackageName(pkg.Name).SetPackageVersion(pkg.Version).SetPackageLatest(pkg.Version == "")
 	case selfservicepackage.PackageTypeMsi:
 		msiURL := pkg.SourceURL
-		if pkg.SourceType == selfservicepackage.SourceTypeUpload {
-			msiURL = downloadURL
+		uploaded := pkg.SourceType == selfservicepackage.SourceTypeUpload
+		if uploaded {
+			if pkg.FilePath == "" || len(pkg.ChecksumSha256) != 64 {
+				return rollback(tx, ErrPackageSourceMissing)
+			}
+			msiURL = "uploaded-msi:" + pkg.ID.String()
 		}
 		if strings.TrimSpace(msiURL) == "" {
 			return rollback(tx, ErrPackageSourceMissing)
 		}
-		if !validPackageURL(msiURL) {
+		if !uploaded && !validPackageURL(msiURL) {
 			return rollback(tx, ErrPackageSourceInvalid)
 		}
 		create.SetType(task.TypeMsiInstall).SetMsiPath(msiURL).SetMsiArguments(pkg.SilentArgs)
