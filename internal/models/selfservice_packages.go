@@ -32,7 +32,8 @@ func (m *Model) AuthenticatePackageAgent(ctx context.Context, serial int64) (str
 	if err != nil {
 		return "", 0, err
 	}
-	endpoint, err := m.Client.Agent.Query().Where(agent.ID(cert.UID), agent.AgentStatusEQ(agent.AgentStatusEnabled)).WithSite(func(q *ent.SiteQuery) { q.WithTenant() }).Only(ctx)
+
+	endpoint, err := m.agentForPackageCertificate(ctx, cert)
 	if err != nil {
 		return "", 0, err
 	}
@@ -40,6 +41,88 @@ func (m *Model) AuthenticatePackageAgent(ctx context.Context, serial int64) (str
 		return "", 0, errors.New("agent tenant scope is invalid")
 	}
 	return endpoint.ID, endpoint.Edges.Site[0].Edges.Tenant.ID, nil
+}
+
+// agentForPackageCertificate resolves an enabled agent from an agent
+// certificate. Certificates issued by the worker are stored without the
+// certificate UID (see openuem-worker cert-manager), so when the UID is empty
+// the agent is resolved from the certificate description, which the worker
+// writes as "<hostname>.<domain> agent certificate".
+func (m *Model) agentForPackageCertificate(ctx context.Context, cert *ent.Certificate) (*ent.Agent, error) {
+	if cert == nil {
+		return nil, errors.New("agent certificate is required")
+	}
+
+	withTenant := func(q *ent.AgentQuery) *ent.AgentQuery {
+		return q.WithSite(func(q *ent.SiteQuery) { q.WithTenant() })
+	}
+
+	if cert.UID != "" {
+		return withTenant(m.Client.Agent.Query().
+			Where(agent.AgentStatusEQ(agent.AgentStatusEnabled), agent.ID(cert.UID))).Only(ctx)
+	}
+
+	hostnames := certificateAgentHostnames(cert.Description)
+	if len(hostnames) == 0 {
+		return nil, fmt.Errorf("agent certificate %d has no agent hostname", cert.ID)
+	}
+
+	// The full hostname is authoritative across every agent status and tenant:
+	// if it has an owner the certificate belongs to that agent only. A matching
+	// disabled agent must reject the request; it must never fall through to the
+	// short hostname, which could resolve an enabled agent of another tenant.
+	owners, err := withTenant(m.Client.Agent.Query().Where(agent.HostnameEqualFold(hostnames[0]))).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owners) > 0 {
+		if len(owners) > 1 {
+			return nil, fmt.Errorf("agent certificate owner is ambiguous: %d agents use hostname %q", len(owners), hostnames[0])
+		}
+		if owners[0].AgentStatus != agent.AgentStatusEnabled {
+			return nil, fmt.Errorf("agent %q for certificate %d is %s", hostnames[0], cert.ID, owners[0].AgentStatus)
+		}
+		return owners[0], nil
+	}
+
+	// Without a full hostname owner, fall back to the short hostname only when
+	// it identifies exactly one agent in the whole installation, regardless of
+	// tenant or status.
+	if len(hostnames) < 2 {
+		return nil, fmt.Errorf("agent certificate %d is not associated with an agent", cert.ID)
+	}
+	owners, err = withTenant(m.Client.Agent.Query().Where(agent.HostnameEqualFold(hostnames[1]))).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owners) == 0 {
+		return nil, fmt.Errorf("agent certificate %d is not associated with an agent", cert.ID)
+	}
+	if len(owners) > 1 {
+		return nil, fmt.Errorf("agent certificate owner is ambiguous: %d agents use hostname %q", len(owners), hostnames[1])
+	}
+	if owners[0].AgentStatus != agent.AgentStatusEnabled {
+		return nil, fmt.Errorf("agent %q for certificate %d is %s", hostnames[1], cert.ID, owners[0].AgentStatus)
+	}
+	return owners[0], nil
+}
+
+// certificateAgentHostnames returns the hostname candidates encoded in the
+// worker generated certificate description ("<dnsname> agent certificate").
+func certificateAgentHostnames(description string) []string {
+	const suffix = " agent certificate"
+	if !strings.HasSuffix(description, suffix) {
+		return nil
+	}
+	dnsName := strings.TrimSuffix(description, suffix)
+	if dnsName == "" {
+		return nil
+	}
+	candidates := []string{dnsName}
+	if idx := strings.IndexByte(dnsName, '.'); idx > 0 {
+		candidates = append(candidates, dnsName[:idx])
+	}
+	return candidates
 }
 
 func (m *Model) AgentCanDownloadSelfServicePackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID) bool {
