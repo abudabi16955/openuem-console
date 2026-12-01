@@ -258,14 +258,16 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 														<uk-icon hx-history="false" icon="trash-2" custom-class="h-3.5 w-3.5 text-white" uk-cloak></uk-icon>
 													</button>
 												</div>
-												@EditPackageModal(pkg, commonInfo)
-								@AssignPackageModal(pkg, profiles, commonInfo)
-								@DeletePackageModal(pkg, linkedProfiles[pkg.ID], commonInfo)
 											</td>
 										</tr>
 									}
 								</tbody>
 							</table>
+							for _, pkg := range pkgs {
+								@EditPackageModal(pkg, commonInfo)
+								@AssignPackageModal(pkg, profiles, commonInfo)
+								@DeletePackageModal(pkg, linkedProfiles[pkg.ID], commonInfo)
+							}
 							@partials.Pagination(c, p, "get", "#main", "outerHTML", string(templ.URL(partials.GetNavigationUrl(commonInfo, "/software/packages"))), itemsPerPage)
 						} else {
 							<div class="p-8 text-center text-muted-foreground">
