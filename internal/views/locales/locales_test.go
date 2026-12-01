@@ -111,6 +111,13 @@ var expectedPackagesKeys = []string{
 	"platform",
 	"all_types",
 	"create_deployment_profile",
+	"assign",
+	"assign_action",
+	"delete_blocked",
+	"invalid_package_id",
+	"invalid_profile_id",
+	"assign_failed",
+	"assign_unsupported",
 }
 
 func TestLocales_PackagesKeysComplete(t *testing.T) {

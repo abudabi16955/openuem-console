@@ -3,33 +3,47 @@ package handlers
 import (
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
+	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/openuem-console/internal/icons"
+	"github.com/open-uem/openuem-console/internal/models"
 	"github.com/open-uem/openuem-console/internal/views/filters"
 	"github.com/open-uem/openuem-console/internal/views/packages_views"
 	"github.com/open-uem/openuem-console/internal/views/partials"
 	"github.com/open-uem/utils"
 )
 
+func packageTenantID(commonInfo *partials.CommonInfo) (int, error) {
+	return strconv.Atoi(commonInfo.TenantID)
+}
+
 type SelfServiceNotification struct {
 	Action     string    `json:"action"`
 	PackageID  string    `json:"package_id,omitempty"`
 	ConsoleURL string    `json:"console_url,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
+}
+
+type packageRequestIdentity struct {
+	Session  bool
+	AgentID  string
+	TenantID int
 }
 
 func (h *Handler) getPackagesDir() string {
@@ -81,64 +95,45 @@ func (h *Handler) notifySelfServiceUpdate(action string, packageID string) {
 	}
 }
 
-func (h *Handler) isAuthorizedForPackageDownload(c echo.Context) bool {
+func (h *Handler) authenticatePackageRequest(c echo.Context) (*packageRequestIdentity, bool) {
 	// 1. Check Console Session
 	if h.SessionManager != nil && h.SessionManager.Manager != nil {
 		uid := h.SessionManager.Manager.GetString(c.Request().Context(), "uid")
 		if uid != "" {
 			if user, err := h.Model.GetUserById(uid); err == nil && user != nil {
-				return true
+				return &packageRequestIdentity{Session: true}, true
 			}
 		}
 	}
 
 	// 2. Check mTLS peer certificate
-	var cert *x509.Certificate
-	if c.Request().TLS != nil && len(c.Request().TLS.PeerCertificates) > 0 {
-		cert = c.Request().TLS.PeerCertificates[0]
-	} else {
-		clientEncodedCert := c.Request().Header.Get("Client-Cert")
-		if clientEncodedCert != "" {
-			cleanBase64 := ""
-			if strings.Contains(clientEncodedCert, "BEGIN CERTIFICATE") {
-				cleanBase64 = strings.TrimPrefix(clientEncodedCert, ":-----BEGIN CERTIFICATE----- ")
-				cleanBase64 = strings.TrimSuffix(cleanBase64, " -----END CERTIFICATE-----:")
-				cleanBase64 = strings.ReplaceAll(cleanBase64, " ", "")
-			} else {
-				cleanBase64 = strings.Trim(clientEncodedCert, ":")
-			}
-			decoded, err := base64.StdEncoding.DecodeString(cleanBase64)
-			if err == nil {
-				cert, _ = x509.ParseCertificate(decoded)
-			}
-		}
+	if h.CACertPath == "" || c.Request().TLS == nil || len(c.Request().TLS.PeerCertificates) == 0 {
+		return nil, false
 	}
-
-	if cert != nil {
-		if h.CACertPath != "" {
-			caCert, err := utils.ReadPEMCertificate(h.CACertPath)
-			if err == nil && caCert != nil {
-				trustedCAPool := x509.NewCertPool()
-				trustedCAPool.AddCert(caCert)
-				vOpts := x509.VerifyOptions{
-					Roots:     trustedCAPool,
-					KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-				}
-				if _, err := cert.Verify(vOpts); err == nil {
-					return true
-				}
-			}
-		} else {
-			return true
-		}
+	cert := c.Request().TLS.PeerCertificates[0]
+	caCert, err := utils.ReadPEMCertificate(h.CACertPath)
+	if err != nil || caCert == nil {
+		return nil, false
 	}
-
-	return false
+	trustedCAPool := x509.NewCertPool()
+	trustedCAPool.AddCert(caCert)
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: trustedCAPool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return nil, false
+	}
+	agentID, tenantID, err := h.Model.AuthenticatePackageAgent(c.Request().Context(), cert.SerialNumber.Int64())
+	if err != nil {
+		return nil, false
+	}
+	return &packageRequestIdentity{AgentID: agentID, TenantID: tenantID}, true
 }
 
 func (h *Handler) Packages(c echo.Context) error {
 
 	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
 	if err != nil {
 		return err
 	}
@@ -158,12 +153,20 @@ func (h *Handler) Packages(c echo.Context) error {
 		Enabled:  c.FormValue("enabled"),
 	}
 
-	p.NItems, err = h.Model.CountSelfServicePackages(c.Request().Context(), f)
+	p.NItems, err = h.Model.CountSelfServicePackagesForTenant(c.Request().Context(), tenantID, f)
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(err.Error(), false))
 	}
 
-	pkgs, err := h.Model.GetSelfServicePackagesByPage(c.Request().Context(), p, f)
+	pkgs, err := h.Model.GetSelfServicePackagesByPageForTenant(c.Request().Context(), tenantID, p, f)
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(err.Error(), false))
+	}
+	profiles, err := h.Model.GetActiveProfilesForPackageTenant(c.Request().Context(), tenantID)
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(err.Error(), false))
+	}
+	linkedProfiles, err := h.Model.GetSelfServicePackageProfilesBatch(c.Request().Context(), tenantID, pkgs)
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(err.Error(), false))
 	}
@@ -174,7 +177,7 @@ func (h *Handler) Packages(c echo.Context) error {
 		}
 	}
 
-	return RenderView(c, packages_views.PackagesIndex(" | Software", packages_views.Packages(c, p, f, pkgs, itemsPerPage, commonInfo), commonInfo))
+	return RenderView(c, packages_views.PackagesIndex(" | Software", packages_views.Packages(c, p, f, pkgs, profiles, linkedProfiles, itemsPerPage, commonInfo), commonInfo))
 }
 
 func (h *Handler) renderPackageModalError(c echo.Context, target string, message string) error {
@@ -186,8 +189,32 @@ func (h *Handler) renderPackageModalError(c echo.Context, target string, message
 	return packages_views.PackageModalError(message).Render(c.Request().Context(), c.Response().Writer)
 }
 
+func (h *Handler) newPackageUploadPath(filename string) (string, error) {
+	dir := h.getPackagesDir()
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("package directory is not a real directory")
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, fmt.Sprintf("%s_%s", uuid.NewString(), filepath.Base(filename))), nil
+}
+
 func (h *Handler) SavePackage(c echo.Context) error {
 	errorTarget := "#new-package-error"
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
 
 	name := strings.TrimSpace(c.FormValue("name"))
 	if name == "" {
@@ -225,6 +252,12 @@ func (h *Handler) SavePackage(c echo.Context) error {
 	}
 
 	filePath := ""
+	uploadCommitted := false
+	defer func() {
+		if filePath != "" && !uploadCommitted {
+			_ = os.Remove(filePath)
+		}
+	}()
 	if sourceType == selfservicepackage.SourceTypeUpload {
 		file, err := c.FormFile("file")
 		if err != nil {
@@ -253,19 +286,25 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		}
 		defer src.Close()
 
-		destFilename := fmt.Sprintf("%s_%s", uuid.New().String(), filepath.Base(file.Filename))
-		destPath := filepath.Join(h.getPackagesDir(), destFilename)
-		dst, err := os.Create(destPath)
+		destPath, err := h.newPackageUploadPath(file.Filename)
 		if err != nil {
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
-		defer dst.Close()
+		dst, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
+		}
 
 		hasher := sha256.New()
 		writer := io.MultiWriter(dst, hasher)
 		if _, err := io.Copy(writer, src); err != nil {
+			_ = dst.Close()
 			os.Remove(destPath)
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not write package file: %v", err))
+		}
+		if err := dst.Close(); err != nil {
+			os.Remove(destPath)
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
 
 		// Checksum is 100% computed by server after upload
@@ -295,8 +334,9 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		icon = resolved
 	}
 
-	createdPkg, err := h.Model.CreateSelfServicePackage(
+	createdPkg, err := h.Model.CreateSelfServicePackageForTenant(
 		c.Request().Context(),
+		tenantID,
 		name,
 		description,
 		category,
@@ -312,23 +352,27 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		enabled,
 	)
 	if err != nil {
-		if filePath != "" {
-			os.Remove(filePath)
-		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not create package: %v", err))
 	}
+	uploadCommitted = true
 
-	h.notifySelfServiceUpdate("create", createdPkg.ID.String())
+	_ = createdPkg
 
 	redirectURL := "/software/packages"
-	if commonInfo, err := h.GetCommonInfo(c); err == nil && commonInfo != nil {
-		redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
-	}
+	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
 	c.Response().Header().Set("HX-Redirect", redirectURL)
 	return c.String(http.StatusOK, "")
 }
 
 func (h *Handler) UpdatePackage(c echo.Context) error {
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
 	idStr := c.Param("id")
 	if idStr == "" {
 		idStr = c.FormValue("id")
@@ -346,7 +390,7 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 
 	errorTarget = fmt.Sprintf("#edit-package-error-%s, #edit-package-error", pkgID.String())
 
-	existingPkg, err := h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
+	existingPkg, err := h.Model.GetSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID)
 	if err != nil {
 		return h.renderPackageModalError(c, errorTarget, "Package not found")
 	}
@@ -387,6 +431,13 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	}
 
 	filePath := existingPkg.FilePath
+	newFilePath := ""
+	updateCommitted := false
+	defer func() {
+		if newFilePath != "" && !updateCommitted {
+			_ = os.Remove(newFilePath)
+		}
+	}()
 	if checksum == "" {
 		checksum = existingPkg.ChecksumSha256
 	}
@@ -415,28 +466,31 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 		}
 		defer src.Close()
 
-		destFilename := fmt.Sprintf("%s_%s", uuid.New().String(), filepath.Base(file.Filename))
-		destPath := filepath.Join(h.getPackagesDir(), destFilename)
-		dst, err := os.Create(destPath)
+		destPath, err := h.newPackageUploadPath(file.Filename)
 		if err != nil {
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
-		defer dst.Close()
+		dst, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
+		}
 
 		hasher := sha256.New()
 		writer := io.MultiWriter(dst, hasher)
 		if _, err := io.Copy(writer, src); err != nil {
+			_ = dst.Close()
 			os.Remove(destPath)
 			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not write package file: %v", err))
+		}
+		if err := dst.Close(); err != nil {
+			os.Remove(destPath)
+			return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not save package file: %v", err))
 		}
 
 		// Compute sha256 100% on server
 		calcChecksum := hex.EncodeToString(hasher.Sum(nil))
-		if existingPkg.FilePath != "" && existingPkg.FilePath != destPath {
-			_ = os.Remove(existingPkg.FilePath)
-		}
-
 		filePath = destPath
+		newFilePath = destPath
 		checksum = calcChecksum
 	}
 
@@ -461,8 +515,9 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 		icon = resolved
 	}
 
-	_, err = h.Model.UpdateSelfServicePackage(
+	_, err = h.Model.UpdateSelfServicePackageForTenant(
 		c.Request().Context(),
+		tenantID,
 		pkgID,
 		name,
 		description,
@@ -481,18 +536,28 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	if err != nil {
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not update package: %v", err))
 	}
-
-	h.notifySelfServiceUpdate("update", pkgID.String())
+	updateCommitted = true
+	if newFilePath != "" && existingPkg.FilePath != "" && existingPkg.FilePath != newFilePath {
+		if oldPath, err := models.CanonicalManagedPackageFile(h.getPackagesDir(), existingPkg.FilePath); err == nil {
+			_ = os.Remove(oldPath)
+		}
+	}
 
 	redirectURL := "/software/packages"
-	if commonInfo, err := h.GetCommonInfo(c); err == nil && commonInfo != nil {
-		redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
-	}
+	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
 	c.Response().Header().Set("HX-Redirect", redirectURL)
 	return c.String(http.StatusOK, "")
 }
 
 func (h *Handler) DeletePackage(c echo.Context) error {
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
 	idStr := c.Param("id")
 	if idStr == "" {
 		idStr = c.FormValue("id")
@@ -500,32 +565,60 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 
 	pkgID, err := uuid.Parse(idStr)
 	if err != nil {
-		return RenderError(c, partials.ErrorMessage("Invalid package ID", false))
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")), false))
 	}
 
-	existingPkg, err := h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
-	if err == nil && existingPkg != nil {
-		if existingPkg.FilePath != "" {
-			_ = os.Remove(existingPkg.FilePath)
+	if _, err := h.Model.DeleteSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID, h.getPackagesDir()); err != nil {
+		message := i18n.T(c.Request().Context(), "packages.delete_failed", i18n.Default("Could not delete package"))
+		if errors.Is(err, models.ErrPackageInUse) {
+			message = i18n.T(c.Request().Context(), "packages.delete_in_use", i18n.Default("This package is assigned to one or more profiles"))
 		}
+		return h.renderPackageModalError(c, fmt.Sprintf("#delete-package-error-%s", pkgID), message)
 	}
-
-	if err := h.Model.DeleteSelfServicePackage(c.Request().Context(), pkgID); err != nil {
-		return RenderError(c, partials.ErrorMessage(fmt.Sprintf("Could not delete package: %v", err), false))
-	}
-
-	h.notifySelfServiceUpdate("delete", pkgID.String())
 
 	redirectURL := "/software/packages"
-	if commonInfo, err := h.GetCommonInfo(c); err == nil && commonInfo != nil {
-		redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
-	}
+	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
 	c.Response().Header().Set("HX-Redirect", redirectURL)
 	return c.String(http.StatusOK, "")
 }
 
+func (h *Handler) AssignPackage(c echo.Context) error {
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
+	packageID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")), false))
+	}
+	profileID, err := strconv.Atoi(c.FormValue("profile_id"))
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_profile_id", i18n.Default("Invalid profile ID")), false))
+	}
+	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID); err != nil {
+		message := i18n.T(c.Request().Context(), "packages.assign_failed", i18n.Default("Could not assign package to profile"))
+		if errors.Is(err, models.ErrPackageAssignmentUnsupported) {
+			message = i18n.T(c.Request().Context(), "packages.assign_unsupported", i18n.Default("This package type cannot be assigned to a profile"))
+		} else if errors.Is(err, models.ErrPackageAlreadyAssigned) {
+			message = i18n.T(c.Request().Context(), "packages.already_assigned", i18n.Default("This package is already assigned to the selected profile"))
+		} else if errors.Is(err, models.ErrPackageSourceMissing) {
+			message = i18n.T(c.Request().Context(), "packages.source_missing", i18n.Default("The package source is required before assignment"))
+		} else if errors.Is(err, models.ErrPackageSourceInvalid) {
+			message = i18n.T(c.Request().Context(), "packages.source_invalid", i18n.Default("The package source URL is invalid"))
+		}
+		return h.renderPackageModalError(c, fmt.Sprintf("#assign-package-error-%s", packageID), message)
+	}
+	c.Response().Header().Set("HX-Redirect", partials.GetNavigationUrl(commonInfo, "/software/packages"))
+	return c.String(http.StatusOK, "")
+}
+
 func (h *Handler) DownloadPackage(c echo.Context) error {
-	if !h.isAuthorizedForPackageDownload(c) {
+	identity, authorized := h.authenticatePackageRequest(c)
+	if !authorized {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized: valid console session or agent mTLS certificate required")
 	}
 
@@ -535,7 +628,15 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid package ID")
 	}
 
-	pkg, err := h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
+	var pkg *ent.SelfServicePackage
+	if identity.Session {
+		pkg, err = h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
+	} else {
+		pkg, err = h.Model.GetSelfServicePackageForTenant(c.Request().Context(), identity.TenantID, pkgID)
+		if err == nil && !h.Model.AgentCanDownloadSelfServicePackage(c.Request().Context(), identity.AgentID, identity.TenantID, pkgID) {
+			return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
+		}
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 	}
@@ -565,11 +666,18 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 }
 
 func (h *Handler) APIGetPackages(c echo.Context) error {
-	if !h.isAuthorizedForPackageDownload(c) {
+	identity, authorized := h.authenticatePackageRequest(c)
+	if !authorized {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 	}
 
-	pkgs, err := h.Model.GetAllSelfServicePackages(c.Request().Context())
+	var pkgs []*ent.SelfServicePackage
+	var err error
+	if identity.Session {
+		pkgs, err = h.Model.GetAllSelfServicePackages(c.Request().Context())
+	} else {
+		pkgs, err = h.Model.GetSelfServicePackagesForTenant(c.Request().Context(), identity.TenantID)
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Could not retrieve packages: %v", err))
 	}

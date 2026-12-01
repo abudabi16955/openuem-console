@@ -1,0 +1,319 @@
+package models
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	"github.com/google/uuid"
+	_ "github.com/mattn/go-sqlite3"
+	ent "github.com/open-uem/ent"
+	"github.com/open-uem/ent/enttest"
+	"github.com/open-uem/ent/selfservicepackage"
+	"github.com/open-uem/ent/task"
+	"github.com/stretchr/testify/require"
+)
+
+func createTenantPackage(t *testing.T, model *Model, tenantID int, name, filePath string, packageType selfservicepackage.PackageType) string {
+	t.Helper()
+	pkg, err := model.CreateSelfServicePackageForTenant(context.Background(), tenantID, name, "", "General", "1.0", packageType,
+		selfservicepackage.SourceTypeUpload, "Microsoft."+name, filePath, strings.Repeat("a", 64), selfservicepackage.ExecutionContextSystem, "/qn", "", true)
+	require.NoError(t, err)
+	return pkg.ID.String()
+}
+
+func TestSelfServicePackageTenantIsolationAssignmentAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:tenant-packages?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenantA := client.Tenant.Create().SetDescription("A").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetDescription("B").SaveX(ctx)
+	profileA := client.Profile.Create().SetName("Profile A").AddTenantIDs(tenantA.ID).SaveX(ctx)
+	profileB := client.Profile.Create().SetName("Profile B").AddTenantIDs(tenantB.ID).SaveX(ctx)
+
+	managed := t.TempDir()
+	linkedFile := filepath.Join(managed, "linked.msi")
+	require.NoError(t, os.WriteFile(linkedFile, []byte("linked"), 0o600))
+	createTenantPackage(t, &model, tenantA.ID, "Linked", linkedFile, selfservicepackage.PackageTypeMsi)
+	linkedPkg, err := model.GetSelfServicePackagesForTenant(ctx, tenantA.ID)
+	require.NoError(t, err)
+	require.Len(t, linkedPkg, 1)
+
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenantB.ID, linkedPkg[0].ID)
+	require.Error(t, err)
+	err = model.AssignSelfServicePackageToProfile(ctx, tenantA.ID, profileB.ID, linkedPkg[0].ID)
+	require.Error(t, err)
+	require.NoError(t, model.AssignSelfServicePackageToProfile(ctx, tenantA.ID, profileA.ID, linkedPkg[0].ID))
+	createdTask := client.Task.Query().OnlyX(ctx)
+	require.Equal(t, task.TypeMsiInstall, createdTask.Type)
+	require.Empty(t, createdTask.PackageBranch)
+	require.True(t, createdTask.QuerySelfServicePackage().ExistX(ctx))
+	require.Equal(t, "uploaded-msi:"+linkedPkg[0].ID.String(), createdTask.MsiPath)
+	require.Empty(t, createdTask.MsiFileHash)
+	require.ErrorIs(t, model.AssignSelfServicePackageToProfile(ctx, tenantA.ID, profileA.ID, linkedPkg[0].ID), ErrPackageAlreadyAssigned)
+	require.Equal(t, 1, client.Task.Query().CountX(ctx))
+
+	profiles, err := model.DeleteSelfServicePackageForTenant(ctx, tenantA.ID, linkedPkg[0].ID, managed)
+	require.ErrorIs(t, err, ErrPackageInUse)
+	require.Len(t, profiles, 1)
+	_, err = os.Stat(linkedFile)
+	require.NoError(t, err)
+
+	unusedFile := filepath.Join(managed, "unused.msi")
+	require.NoError(t, os.WriteFile(unusedFile, []byte("unused"), 0o600))
+	createTenantPackage(t, &model, tenantA.ID, "Unused", unusedFile, selfservicepackage.PackageTypeMsi)
+	packages, err := model.GetSelfServicePackagesForTenant(ctx, tenantA.ID)
+	require.NoError(t, err)
+	var unused = packages[0]
+	if unused.Name != "Unused" {
+		unused = packages[1]
+	}
+	_, err = model.DeleteSelfServicePackageForTenant(ctx, tenantA.ID, unused.ID, managed)
+	require.NoError(t, err)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenantA.ID, unused.ID)
+	require.Error(t, err)
+	require.NoFileExists(t, unusedFile)
+
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "outside.msi")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("outside"), 0o600))
+	createTenantPackage(t, &model, tenantA.ID, "Outside", outsideFile, selfservicepackage.PackageTypeMsi)
+	packages, err = model.GetSelfServicePackagesForTenant(ctx, tenantA.ID)
+	require.NoError(t, err)
+	var outside = packages[0]
+	for _, candidate := range packages {
+		if candidate.Name == "Outside" {
+			outside = candidate
+		}
+	}
+	_, err = model.DeleteSelfServicePackageForTenant(ctx, tenantA.ID, outside.ID, managed)
+	require.Error(t, err)
+	require.FileExists(t, outsideFile)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenantA.ID, outside.ID)
+	require.NoError(t, err)
+}
+
+func TestDeleteSelfServicePackageBlocksLegacyTaskAndSymlink(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:legacy-packages?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	prof := client.Profile.Create().SetName("Profile").AddTenantIDs(tenant.ID).SaveX(ctx)
+	managed := t.TempDir()
+	file := filepath.Join(managed, "legacy.msi")
+	require.NoError(t, os.WriteFile(file, []byte("legacy"), 0o600))
+	pkgID := createTenantPackage(t, &model, tenant.ID, "Legacy", file, selfservicepackage.PackageTypeMsi)
+	pkg, err := model.GetSelfServicePackageForTenant(ctx, tenant.ID, uuid.MustParse(pkgID))
+	require.NoError(t, err)
+	client.Task.Create().SetName("legacy").SetType(task.TypeMsiInstall).SetMsiPath(file).SetProfileID(prof.ID).SaveX(ctx)
+	profiles, err := model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, pkg.ID, managed)
+	require.ErrorIs(t, err, ErrPackageInUse)
+	require.Len(t, profiles, 1)
+
+	symlink := filepath.Join(managed, "link.msi")
+	require.NoError(t, os.Symlink(file, symlink))
+	symlinkID := createTenantPackage(t, &model, tenant.ID, "Symlink", symlink, selfservicepackage.PackageTypeMsi)
+	_, err = model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, uuid.MustParse(symlinkID), managed)
+	require.ErrorContains(t, err, "not a regular file")
+	require.FileExists(t, file)
+}
+
+func TestDeleteSelfServicePackageRestoresQuarantineOnDatabaseFailure(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:quarantine-rollback?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	managed := t.TempDir()
+	file := filepath.Join(managed, "rollback.msi")
+	require.NoError(t, os.WriteFile(file, []byte("package"), 0o600))
+	model := Model{Client: client, BeforePackageDelete: func() error { return errors.New("injected delete failure") }}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	pkgID := createTenantPackage(t, &model, tenant.ID, "Rollback", file, selfservicepackage.PackageTypeMsi)
+	_, err := model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, uuid.MustParse(pkgID), managed)
+	require.ErrorContains(t, err, "injected delete failure")
+	require.FileExists(t, file)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenant.ID, uuid.MustParse(pkgID))
+	require.NoError(t, err)
+	matches, err := filepath.Glob(file + ".deleting-*")
+	require.NoError(t, err)
+	require.Empty(t, matches)
+}
+
+func TestDeleteSelfServicePackageReportsRestoreFailure(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:quarantine-restore-failure?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	managed := t.TempDir()
+	file := filepath.Join(managed, "restore.msi")
+	require.NoError(t, os.WriteFile(file, []byte("package"), 0o600))
+	model := Model{
+		Client:              client,
+		BeforePackageDelete: func() error { return errors.New("injected delete failure") },
+		RestorePackageFile:  func(_, _ string) error { return errors.New("injected restore failure") },
+	}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	pkgID := createTenantPackage(t, &model, tenant.ID, "Restore", file, selfservicepackage.PackageTypeMsi)
+	_, err := model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, uuid.MustParse(pkgID), managed)
+	require.ErrorContains(t, err, "injected restore failure")
+	require.NoFileExists(t, file)
+	matches, globErr := filepath.Glob(file + ".deleting-*")
+	require.NoError(t, globErr)
+	require.Len(t, matches, 1)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenant.ID, uuid.MustParse(pkgID))
+	require.NoError(t, err)
+}
+
+func TestAssignWingetPackageUsesDeclarativeFields(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:winget-package?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	profile := client.Profile.Create().SetName("Profile").AddTenantIDs(tenant.ID).SaveX(ctx)
+	pkg, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "VS Code", "", "Development", "", selfservicepackage.PackageTypeWinget,
+		selfservicepackage.SourceTypeHTTPS, "Microsoft.VisualStudioCode", "", "", selfservicepackage.ExecutionContextSystem, "", "", true)
+	require.NoError(t, err)
+	require.NoError(t, model.AssignSelfServicePackageToProfile(ctx, tenant.ID, profile.ID, pkg.ID))
+	created := client.Task.Query().OnlyX(ctx)
+	require.Equal(t, task.TypeWingetInstall, created.Type)
+	require.Equal(t, "Microsoft.VisualStudioCode", created.PackageID)
+	require.Equal(t, "VS Code", created.PackageName)
+	require.True(t, created.PackageLatest)
+}
+
+func TestAssignRejectsMissingOrInvalidPackageSources(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:invalid-package-sources?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	profile := client.Profile.Create().SetName("Profile").AddTenantIDs(tenant.ID).SaveX(ctx)
+	winget, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "Broken Winget", "", "General", "", selfservicepackage.PackageTypeWinget,
+		selfservicepackage.SourceTypeHTTPS, "", "", "", selfservicepackage.ExecutionContextSystem, "", "", true)
+	require.NoError(t, err)
+	require.ErrorIs(t, model.AssignSelfServicePackageToProfile(ctx, tenant.ID, profile.ID, winget.ID), ErrPackageSourceMissing)
+	upload, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "Broken MSI", "", "General", "", selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload, "", "/srv/private/file.msi", "", selfservicepackage.ExecutionContextSystem, "", "", true)
+	require.NoError(t, err)
+	require.ErrorIs(t, model.AssignSelfServicePackageToProfile(ctx, tenant.ID, profile.ID, upload.ID), ErrPackageSourceMissing)
+	httpsPackage, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "HTTPS MSI", "", "General", "", selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeHTTPS, "file:///srv/private/file.msi", "", "", selfservicepackage.ExecutionContextSystem, "/qn", "", true)
+	require.NoError(t, err)
+	require.ErrorIs(t, model.AssignSelfServicePackageToProfile(ctx, tenant.ID, profile.ID, httpsPackage.ID), ErrPackageSourceInvalid)
+	require.Zero(t, client.Task.Query().CountX(ctx))
+	validHTTPS, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "Valid HTTPS MSI", "", "General", "", selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeHTTPS, "https://downloads.example.test/setup.msi", "", "", selfservicepackage.ExecutionContextSystem, "/qn", "", true)
+	require.NoError(t, err)
+	require.NoError(t, model.AssignSelfServicePackageToProfile(ctx, tenant.ID, profile.ID, validHTTPS.ID))
+	created := client.Task.Query().OnlyX(ctx)
+	require.Equal(t, task.TypeMsiInstall, created.Type)
+	require.Equal(t, "https://downloads.example.test/setup.msi", created.MsiPath)
+	require.Equal(t, "/qn", created.MsiArguments)
+	require.Empty(t, created.MsiFileHash)
+}
+
+func TestGlobalAndSiteScopesAndLegacyWingetBlocking(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:global-site-packages?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	site := client.Site.Create().SetDescription("Site").SetTenantID(tenant.ID).SaveX(ctx)
+	siteProfile := client.Profile.Create().SetName("Site profile").AddSiteIDs(site.ID).SaveX(ctx)
+	globalProfile := client.Profile.Create().SetName("Global profile").SaveX(ctx)
+
+	globalPackage, err := model.CreateSelfServicePackageForTenant(ctx, -1, "Global Winget", "", "General", "", selfservicepackage.PackageTypeWinget,
+		selfservicepackage.SourceTypeHTTPS, "Vendor.Global", "", "", selfservicepackage.ExecutionContextSystem, "", "", true)
+	require.NoError(t, err)
+	require.NoError(t, model.AssignSelfServicePackageToProfile(ctx, -1, globalProfile.ID, globalPackage.ID))
+	require.Error(t, model.AssignSelfServicePackageToProfile(ctx, tenant.ID, siteProfile.ID, globalPackage.ID))
+
+	sitePackage, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "Site Winget", "", "General", "", selfservicepackage.PackageTypeWinget,
+		selfservicepackage.SourceTypeHTTPS, "Vendor.Site", "", "", selfservicepackage.ExecutionContextSystem, "", "", true)
+	require.NoError(t, err)
+	client.Task.Create().SetName("legacy winget").SetType(task.TypeWingetInstall).SetPackageID("Vendor.Site").SetProfileID(siteProfile.ID).SaveX(ctx)
+	profiles, err := model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, sitePackage.ID, t.TempDir())
+	require.ErrorIs(t, err, ErrPackageInUse)
+	require.Len(t, profiles, 1)
+	require.Equal(t, siteProfile.ID, profiles[0].ID)
+}
+
+func TestConcurrentAssignmentCreatesAtMostOneTask(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:concurrent-package?mode=memory&cache=shared&_fk=1&_busy_timeout=5000")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	prof := client.Profile.Create().SetName("Profile").AddTenantIDs(tenant.ID).SaveX(ctx)
+	pkg, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "VS Code", "", "Development", "", selfservicepackage.PackageTypeWinget,
+		selfservicepackage.SourceTypeHTTPS, "Microsoft.VisualStudioCode", "", "", selfservicepackage.ExecutionContextSystem, "", "", true)
+	require.NoError(t, err)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = model.AssignSelfServicePackageToProfile(ctx, tenant.ID, prof.ID, pkg.ID)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	require.Equal(t, 1, client.Task.Query().CountX(ctx))
+}
+
+func TestPackageRowLockSQLIsPostgresOnly(t *testing.T) {
+	postgresSelector := entsql.Dialect(dialect.Postgres).Select("id").From(entsql.Table("self_service_packages"))
+	applyPackageRowLock(postgresSelector, dialect.Postgres)
+	query, _ := postgresSelector.Query()
+	require.Contains(t, query, "FOR UPDATE")
+
+	sqliteSelector := entsql.Dialect(dialect.SQLite).Select("id").From(entsql.Table("self_service_packages"))
+	applyPackageRowLock(sqliteSelector, dialect.SQLite)
+	query, _ = sqliteSelector.Query()
+	require.NotContains(t, query, "FOR UPDATE")
+}
+
+func TestConcurrentAssignDeleteNeverLeavesOrphanTask(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:assign-delete-race?mode=memory&cache=shared&_fk=1&_busy_timeout=5000")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	profile := client.Profile.Create().SetName("Profile").AddTenantIDs(tenant.ID).SaveX(ctx)
+	pkg, err := model.CreateSelfServicePackageForTenant(ctx, tenant.ID, "Race", "", "General", "", selfservicepackage.PackageTypeWinget,
+		selfservicepackage.SourceTypeHTTPS, "Vendor.Race", "", "", selfservicepackage.ExecutionContextSystem, "", "", true)
+	require.NoError(t, err)
+	start := make(chan struct{})
+	managed := t.TempDir()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_ = model.AssignSelfServicePackageToProfile(ctx, tenant.ID, profile.ID, pkg.ID)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, _ = model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, pkg.ID, managed)
+	}()
+	close(start)
+	wg.Wait()
+	_, packageErr := model.GetSelfServicePackageForTenant(ctx, tenant.ID, pkg.ID)
+	taskCount := client.Task.Query().CountX(ctx)
+	if ent.IsNotFound(packageErr) {
+		require.Zero(t, taskCount)
+	}
+	if taskCount > 0 {
+		require.NoError(t, packageErr)
+	}
+}

@@ -2,14 +2,79 @@ package models
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/uuid"
 	ent "github.com/open-uem/ent"
+	"github.com/open-uem/ent/agent"
+	"github.com/open-uem/ent/certificate"
+	"github.com/open-uem/ent/predicate"
+	"github.com/open-uem/ent/profile"
 	"github.com/open-uem/ent/selfservicepackage"
+	"github.com/open-uem/ent/site"
+	"github.com/open-uem/ent/tag"
+	"github.com/open-uem/ent/task"
+	"github.com/open-uem/ent/tenant"
 	"github.com/open-uem/openuem-console/internal/views/filters"
 	"github.com/open-uem/openuem-console/internal/views/partials"
 )
+
+func (m *Model) AuthenticatePackageAgent(ctx context.Context, serial int64) (string, int, error) {
+	cert, err := m.Client.Certificate.Query().Where(certificate.ID(serial), certificate.TypeEQ(certificate.TypeAgent), certificate.ExpiryGT(time.Now())).Only(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	endpoint, err := m.Client.Agent.Query().Where(agent.ID(cert.UID), agent.AgentStatusEQ(agent.AgentStatusEnabled)).WithSite(func(q *ent.SiteQuery) { q.WithTenant() }).Only(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	if len(endpoint.Edges.Site) != 1 || endpoint.Edges.Site[0].Edges.Tenant == nil {
+		return "", 0, errors.New("agent tenant scope is invalid")
+	}
+	return endpoint.ID, endpoint.Edges.Site[0].Edges.Tenant.ID, nil
+}
+
+func (m *Model) AgentCanDownloadSelfServicePackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID) bool {
+	endpoint, err := m.Client.Agent.Query().Where(agent.ID(agentID), agent.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID)))).WithSite().WithTags().Only(ctx)
+	if err != nil || len(endpoint.Edges.Site) != 1 {
+		return false
+	}
+	tagIDs := make([]int, 0, len(endpoint.Edges.Tags))
+	for _, endpointTag := range endpoint.Edges.Tags {
+		tagIDs = append(tagIDs, endpointTag.ID)
+	}
+	applicable := profile.And(profileTenantPredicate(tenantID), profile.Disabled(false), profile.HasTasksWith(task.HasSelfServicePackageWith(selfservicepackage.ID(packageID))))
+	if len(tagIDs) > 0 {
+		applicable = profile.And(applicable, profile.Or(profile.ApplyToAll(true), profile.HasTagsWith(tag.IDIn(tagIDs...))))
+	} else {
+		applicable = profile.And(applicable, profile.ApplyToAll(true))
+	}
+	exists, err := m.Client.Profile.Query().Where(applicable).Exist(ctx)
+	return err == nil && exists
+}
+
+var (
+	ErrPackageAssignmentUnsupported = errors.New("package type cannot be represented by a profile task")
+	ErrPackageInUse                 = errors.New("package is assigned to one or more profiles")
+	ErrPackageAlreadyAssigned       = errors.New("package is already assigned to this profile")
+	ErrPackageSourceMissing         = errors.New("package source is required")
+	ErrPackageSourceInvalid         = errors.New("package source URL is invalid")
+)
+
+func packageTenantPredicate(tenantID int) predicate.SelfServicePackage {
+	if tenantID == -1 {
+		return selfservicepackage.Not(selfservicepackage.HasTenant())
+	}
+	return selfservicepackage.HasTenantWith(tenant.ID(tenantID))
+}
 
 func (m *Model) CreateSelfServicePackage(ctx context.Context, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool) (*ent.SelfServicePackage, error) {
 	create := m.Client.SelfServicePackage.Create().
@@ -188,4 +253,349 @@ func (m *Model) CountSelfServicePackages(ctx context.Context, f filters.SelfServ
 		}
 	}
 	return query.Count(ctx)
+}
+
+// CreateSelfServicePackageForTenant creates a package owned by the authorized scope.
+// tenantID -1 denotes the global scope.
+func (m *Model) CreateSelfServicePackageForTenant(ctx context.Context, tenantID int, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool) (*ent.SelfServicePackage, error) {
+	create := m.Client.SelfServicePackage.Create().SetName(name).SetPackageType(pkgType).SetSourceType(sourceType).SetExecutionContext(execContext).SetEnabled(enabled).
+		SetDescription(description).SetCategory(category).SetVersion(version).SetSourceURL(sourceURL).SetFilePath(filePath).
+		SetChecksumSha256(checksum).SetSilentArgs(silentArgs).SetIcon(icon)
+	if tenantID != -1 {
+		create.SetTenantID(tenantID)
+	}
+	return create.Save(ctx)
+}
+
+func (m *Model) GetSelfServicePackageForTenant(ctx context.Context, tenantID int, id uuid.UUID) (*ent.SelfServicePackage, error) {
+	return m.Client.SelfServicePackage.Query().Where(selfservicepackage.ID(id), packageTenantPredicate(tenantID)).Only(ctx)
+}
+
+func (m *Model) UpdateSelfServicePackageForTenant(ctx context.Context, tenantID int, id uuid.UUID, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool) (*ent.SelfServicePackage, error) {
+	pkg, err := m.GetSelfServicePackageForTenant(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	return pkg.Update().SetName(name).SetDescription(description).SetCategory(category).SetVersion(version).SetPackageType(pkgType).
+		SetSourceType(sourceType).SetSourceURL(sourceURL).SetFilePath(filePath).SetChecksumSha256(checksum).
+		SetExecutionContext(execContext).SetSilentArgs(silentArgs).SetIcon(icon).SetEnabled(enabled).Save(ctx)
+}
+
+func (m *Model) GetSelfServicePackagesForTenant(ctx context.Context, tenantID int) ([]*ent.SelfServicePackage, error) {
+	return m.Client.SelfServicePackage.Query().Where(packageTenantPredicate(tenantID)).Order(ent.Asc(selfservicepackage.FieldName)).All(ctx)
+}
+
+func (m *Model) CountSelfServicePackagesForTenant(ctx context.Context, tenantID int, f filters.SelfServicePackageFilter) (int, error) {
+	query := m.Client.SelfServicePackage.Query().Where(packageTenantPredicate(tenantID))
+	applySelfServicePackageFilter(query, f)
+	return query.Count(ctx)
+}
+
+func (m *Model) GetSelfServicePackagesByPageForTenant(ctx context.Context, tenantID int, p partials.PaginationAndSort, f filters.SelfServicePackageFilter) ([]*ent.SelfServicePackage, error) {
+	query := m.Client.SelfServicePackage.Query().Where(packageTenantPredicate(tenantID))
+	applySelfServicePackageFilter(query, f)
+	if p.PageSize > 0 {
+		query.Limit(p.PageSize).Offset((p.CurrentPage - 1) * p.PageSize)
+	}
+	return query.Order(ent.Asc(selfservicepackage.FieldName)).All(ctx)
+}
+
+func applySelfServicePackageFilter(query *ent.SelfServicePackageQuery, f filters.SelfServicePackageFilter) {
+	if f.Search != "" {
+		query.Where(selfservicepackage.Or(selfservicepackage.NameContainsFold(f.Search), selfservicepackage.DescriptionContainsFold(f.Search), selfservicepackage.CategoryContainsFold(f.Search)))
+	}
+	if f.Category != "" {
+		query.Where(selfservicepackage.CategoryEqualFold(f.Category))
+	}
+	if f.Type != "" {
+		query.Where(selfservicepackage.PackageTypeEQ(selfservicepackage.PackageType(f.Type)))
+	}
+	if strings.EqualFold(f.Enabled, "true") || strings.EqualFold(f.Enabled, "enabled") {
+		query.Where(selfservicepackage.Enabled(true))
+	}
+	if strings.EqualFold(f.Enabled, "false") || strings.EqualFold(f.Enabled, "disabled") {
+		query.Where(selfservicepackage.Enabled(false))
+	}
+}
+
+func profileTenantPredicate(tenantID int) predicate.Profile {
+	if tenantID == -1 {
+		return profile.And(profile.Not(profile.HasTenant()), profile.Not(profile.HasSite()))
+	}
+	return profile.Or(profile.HasTenantWith(tenant.ID(tenantID)), profile.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID))))
+}
+
+func (m *Model) GetActiveProfilesForPackageTenant(ctx context.Context, tenantID int) ([]*ent.Profile, error) {
+	return m.Client.Profile.Query().Where(profileTenantPredicate(tenantID), profile.Disabled(false)).Order(ent.Asc(profile.FieldName)).All(ctx)
+}
+
+// AssignSelfServicePackageToProfile creates one declarative task atomically.
+func (m *Model) lockPackageQuery(query *ent.SelfServicePackageQuery) *ent.SelfServicePackageQuery {
+	if m.Dialect == dialect.Postgres {
+		query.Modify(func(selector *entsql.Selector) { applyPackageRowLock(selector, m.Dialect) })
+	}
+	return query
+}
+
+func applyPackageRowLock(selector *entsql.Selector, databaseDialect string) {
+	if databaseDialect == dialect.Postgres {
+		selector.ForUpdate()
+	}
+}
+
+func validPackageURL(value string) bool {
+	parsed, err := url.ParseRequestURI(value)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+}
+
+func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID, profileID int, packageID uuid.UUID) error {
+	tx, err := m.Client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	pkg, err := m.lockPackageQuery(tx.SelfServicePackage.Query().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID))).Only(ctx)
+	if err != nil {
+		return rollback(tx, err)
+	}
+	prof, err := tx.Profile.Query().Where(profile.ID(profileID), profileTenantPredicate(tenantID), profile.Disabled(false)).Only(ctx)
+	if err != nil {
+		return rollback(tx, err)
+	}
+	order, err := tx.Task.Query().Where(task.HasProfileWith(profile.ID(prof.ID))).Count(ctx)
+	if err != nil {
+		return rollback(tx, err)
+	}
+	create := tx.Task.Create().SetName(pkg.Name).SetProfileID(prof.ID).SetAgentType(task.AgentTypeWindows).
+		SetOrder(order + 1).SetSelfServicePackageID(pkg.ID)
+	if exists, err := tx.Task.Query().Where(task.HasProfileWith(profile.ID(prof.ID)), task.HasSelfServicePackageWith(selfservicepackage.ID(pkg.ID))).Exist(ctx); err != nil {
+		return rollback(tx, err)
+	} else if exists {
+		return rollback(tx, ErrPackageAlreadyAssigned)
+	}
+	switch pkg.PackageType {
+	case selfservicepackage.PackageTypeWinget:
+		if strings.TrimSpace(pkg.SourceURL) == "" {
+			return rollback(tx, ErrPackageSourceMissing)
+		}
+		create.SetType(task.TypeWingetInstall).SetPackageID(pkg.SourceURL).SetPackageName(pkg.Name).SetPackageVersion(pkg.Version).SetPackageLatest(pkg.Version == "")
+	case selfservicepackage.PackageTypeMsi:
+		msiURL := pkg.SourceURL
+		uploaded := pkg.SourceType == selfservicepackage.SourceTypeUpload
+		if uploaded {
+			if pkg.FilePath == "" || len(pkg.ChecksumSha256) != 64 {
+				return rollback(tx, ErrPackageSourceMissing)
+			}
+			msiURL = "uploaded-msi:" + pkg.ID.String()
+		}
+		if strings.TrimSpace(msiURL) == "" {
+			return rollback(tx, ErrPackageSourceMissing)
+		}
+		if !uploaded && !validPackageURL(msiURL) {
+			return rollback(tx, ErrPackageSourceInvalid)
+		}
+		create.SetType(task.TypeMsiInstall).SetMsiPath(msiURL).SetMsiArguments(pkg.SilentArgs)
+	default:
+		return rollback(tx, ErrPackageAssignmentUnsupported)
+	}
+	if _, err := create.Save(ctx); err != nil {
+		return rollback(tx, err)
+	}
+	return tx.Commit()
+}
+
+func (m *Model) GetSelfServicePackageProfiles(ctx context.Context, tenantID int, packageID uuid.UUID) ([]*ent.Profile, error) {
+	pkg, err := m.GetSelfServicePackageForTenant(ctx, tenantID, packageID)
+	if err != nil {
+		return nil, err
+	}
+	return m.Client.Profile.Query().Where(profileTenantPredicate(tenantID), profile.HasTasksWith(packageTaskPredicate(pkg))).Order(ent.Asc(profile.FieldName)).All(ctx)
+}
+
+// GetSelfServicePackageProfilesBatch loads all linked profiles in one task query.
+// Legacy MSI/WinGet tasks are included until existing installations are backfilled.
+func (m *Model) GetSelfServicePackageProfilesBatch(ctx context.Context, tenantID int, packages []*ent.SelfServicePackage) (map[uuid.UUID][]*ent.Profile, error) {
+	result := make(map[uuid.UUID][]*ent.Profile, len(packages))
+	if len(packages) == 0 {
+		return result, nil
+	}
+	predicates := make([]predicate.Task, 0, len(packages))
+	for _, pkg := range packages {
+		result[pkg.ID] = nil
+		predicates = append(predicates, packageTaskPredicate(pkg))
+	}
+	linkedTasks, err := m.Client.Task.Query().Where(task.HasProfileWith(profileTenantPredicate(tenantID)), task.Or(predicates...)).WithProfile().WithSelfServicePackage().All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]map[int]bool, len(packages))
+	for _, linkedTask := range linkedTasks {
+		prof := linkedTask.Edges.Profile
+		if prof == nil {
+			continue
+		}
+		for _, pkg := range packages {
+			matches := linkedTask.Edges.SelfServicePackage != nil && linkedTask.Edges.SelfServicePackage.ID == pkg.ID
+			if !matches && pkg.PackageType == selfservicepackage.PackageTypeMsi {
+				matches = linkedTask.Type == task.TypeMsiInstall && pkg.FilePath != "" && linkedTask.MsiPath == pkg.FilePath
+			}
+			if !matches && pkg.PackageType == selfservicepackage.PackageTypeWinget {
+				matches = linkedTask.Type == task.TypeWingetInstall && pkg.SourceURL != "" && linkedTask.PackageID == pkg.SourceURL
+			}
+			if matches {
+				if seen[pkg.ID] == nil {
+					seen[pkg.ID] = map[int]bool{}
+				}
+				if !seen[pkg.ID][prof.ID] {
+					result[pkg.ID] = append(result[pkg.ID], prof)
+					seen[pkg.ID][prof.ID] = true
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+func packageTaskPredicate(pkg *ent.SelfServicePackage) predicate.Task {
+	linked := task.HasSelfServicePackageWith(selfservicepackage.ID(pkg.ID))
+	legacy := legacyPackageTaskPredicate(pkg)
+	if legacy != nil {
+		return task.Or(linked, legacy)
+	}
+	return linked
+}
+
+func legacyPackageTaskPredicate(pkg *ent.SelfServicePackage) predicate.Task {
+	switch pkg.PackageType {
+	case selfservicepackage.PackageTypeMsi:
+		if pkg.FilePath != "" {
+			return task.And(task.TypeEQ(task.TypeMsiInstall), task.MsiPathEQ(pkg.FilePath))
+		}
+	case selfservicepackage.PackageTypeWinget:
+		if pkg.SourceURL != "" {
+			return task.And(task.TypeEQ(task.TypeWingetInstall), task.PackageIDEQ(pkg.SourceURL))
+		}
+	}
+	return nil
+}
+
+func CanonicalManagedPackageFile(managedDir, candidate string) (string, error) {
+	root, err := filepath.Abs(managedDir)
+	if err != nil {
+		return "", err
+	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return "", fmt.Errorf("managed package directory is not a real directory")
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	path, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("package file is not a regular file")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("package file is outside managed directory")
+	}
+	return resolved, nil
+}
+
+func (m *Model) restoreQuarantinedPackage(quarantined, canonicalPath string, cause error) error {
+	restore := os.Rename
+	if m.RestorePackageFile != nil {
+		restore = m.RestorePackageFile
+	}
+	if err := restore(quarantined, canonicalPath); err != nil {
+		return errors.Join(cause, fmt.Errorf("restore quarantined package %q: %w", quarantined, err))
+	}
+	return cause
+}
+
+// DeleteSelfServicePackageForTenant prevents linked deletion and only removes files under managedDir.
+func (m *Model) DeleteSelfServicePackageForTenant(ctx context.Context, tenantID int, packageID uuid.UUID, managedDir string) ([]*ent.Profile, error) {
+	tx, err := m.Client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pkg, err := m.lockPackageQuery(tx.SelfServicePackage.Query().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID))).Only(ctx)
+	if err != nil {
+		return nil, rollback(tx, err)
+	}
+	linked, err := tx.Profile.Query().Where(profileTenantPredicate(tenantID), profile.HasTasksWith(packageTaskPredicate(pkg))).Order(ent.Asc(profile.FieldName)).All(ctx)
+	if err != nil {
+		return nil, rollback(tx, err)
+	}
+	linkedTask := task.HasSelfServicePackageWith(selfservicepackage.ID(pkg.ID))
+	allRelated := linkedTask
+	if legacy := legacyPackageTaskPredicate(pkg); legacy != nil {
+		allRelated = task.Or(linkedTask, task.And(task.HasProfileWith(profileTenantPredicate(tenantID)), legacy))
+	}
+	inUse, err := tx.Task.Query().Where(allRelated).Exist(ctx)
+	if err != nil {
+		return nil, rollback(tx, err)
+	}
+	if inUse {
+		return linked, rollback(tx, ErrPackageInUse)
+	}
+	var quarantined string
+	var canonicalPath string
+	if pkg.FilePath != "" {
+		path, err := CanonicalManagedPackageFile(managedDir, pkg.FilePath)
+		if err != nil {
+			return nil, rollback(tx, err)
+		}
+		canonicalPath = path
+		quarantined = canonicalPath + ".deleting-" + uuid.NewString()
+		if err := os.Rename(path, quarantined); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, rollback(tx, err)
+		}
+	}
+	if m.BeforePackageDelete != nil {
+		if err := m.BeforePackageDelete(); err != nil {
+			if quarantined != "" {
+				err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
+			}
+			return nil, rollback(tx, err)
+		}
+	}
+	if _, err := tx.SelfServicePackage.Delete().Where(selfservicepackage.ID(packageID), packageTenantPredicate(tenantID)).Exec(ctx); err != nil {
+		if quarantined != "" {
+			err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
+		}
+		return nil, rollback(tx, err)
+	}
+	if m.BeforePackageCommit != nil {
+		if err := m.BeforePackageCommit(); err != nil {
+			if quarantined != "" {
+				err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
+			}
+			return nil, rollback(tx, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		if quarantined != "" {
+			err = m.restoreQuarantinedPackage(quarantined, canonicalPath, err)
+		}
+		return nil, err
+	}
+	if quarantined != "" {
+		_ = os.Remove(quarantined)
+	}
+	return nil, nil
 }

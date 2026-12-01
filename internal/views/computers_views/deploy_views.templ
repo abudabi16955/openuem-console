@@ -177,45 +177,51 @@ templ SearchPacketResult(c echo.Context, agentId string, packages []*ent.Softwar
 }
 
 templ DeploymentsTable(c echo.Context, p partials.PaginationAndSort, agentId string, packages []*ent.Deployment, itemsPerPage int, commonInfo *partials.CommonInfo) {
-	<table class="uk-table uk-table-divider uk-table-small uk-table-striped ">
+	<table class="uk-table uk-table-divider uk-table-small uk-table-striped uk-table-responsive w-full">
 		<thead>
 			<tr>
-				<th>
+				<th class="w-12">
 					<div class="flex gap-1 items-center">
 						<span class="sr-only">Logo</span>
 					</div>
 				</th>
-				<th>
+				<th class="w-auto">
 					<div class="flex gap-1 items-center">
 						<span>{ i18n.T(ctx, "Name") }</span>
 						@partials.SortByColumnIcon(c, p, i18n.T(ctx, "Name"), "name", "alpha", "#deployments-results", "innerHTML", "post")
 					</div>
 				</th>
-				<th>
+				<th class="w-36">
 					<div class="flex gap-1 items-center">
 						<span>{ i18n.T(ctx, "agents.deploy_install_date") }</span>
 						@partials.SortByColumnIcon(c, p, i18n.T(ctx, "agents.deploy_install_date"), "installation", "time", "#deployments-results", "innerHTML", "post")
 					</div>
 				</th>
-				<th>
+				<th class="w-36">
 					<div class="flex gap-1 items-center">
 						<span>{ i18n.T(ctx, "agents.deploy_updated_date") }</span>
 						@partials.SortByColumnIcon(c, p, i18n.T(ctx, "agents.deploy_updated_date"), "updated", "time", "#deployments-results", "innerHTML", "post")
 					</div>
 				</th>
-				<th>{ i18n.T(ctx, "Actions") }</th>
+				<th class="w-24 text-right">{ i18n.T(ctx, "Actions") }</th>
 			</tr>
 		</thead>
 		<tbody>
 			for _, item := range packages {
+				{{
+					displayName := item.Name
+					if displayName == "" {
+						displayName = item.PackageID
+					}
+				}}
 				<tr>
-					<td class="text-center !align-middle">
-						@partials.Brand(strings.ToLower(item.Name), "")
+					<td class="w-12 text-center !align-middle">
+						@partials.Brand(strings.ToLower(displayName), "")
 					</td>
-					<td class="!align-middle">
-						@partials.SoftwarePackageDescription(item.PackageID, item.Name, item.Branch, item.Verified)
+					<td class="w-auto !align-middle">
+						@partials.SoftwarePackageDescription(item.PackageID, displayName, item.Branch, item.Verified)
 					</td>
-					<td class="!align-middle">
+					<td class="w-36 !align-middle">
 						if item.Failed {
 							<div class="flex items-center gap-2">
 								<span class="uk-label uk-label-danger">{ i18n.T(ctx, "Failed", i18n.Default("Failed")) }</span>
@@ -229,36 +235,6 @@ templ DeploymentsTable(c echo.Context, p partials.PaginationAndSort, agentId str
 									<span>{ i18n.T(ctx, "Details", i18n.Default("Details")) }</span>
 								</button>
 							</div>
-							<div id={ fmt.Sprintf("deploy-error-modal-%d", item.ID) } uk-modal>
-								<div class="uk-modal-dialog uk-modal-body">
-									<button class="uk-modal-close-default" type="button" uk-close></button>
-									<h2 class="uk-modal-title flex items-center gap-2 text-red-600">
-										<span uk-icon="icon: warning"></span>
-										<span>{ i18n.T(ctx, "Deployment Error", i18n.Default("Deployment Error")) }</span>
-									</h2>
-									<p class="uk-text-meta">{ item.Name }</p>
-									<pre id={ fmt.Sprintf("deploy-error-pre-%d", item.ID) } class="uk-overflow-auto p-3 bg-gray-100 rounded text-xs select-all text-red-700 max-h-96">
-										if item.MoreInfo != "" {
-											{ item.MoreInfo }
-										} else {
-											{ i18n.T(ctx, "agents.could_not_deploy", i18n.Default("Could not deploy package")) }
-										}
-									</pre>
-									<div class="uk-modal-footer uk-text-right flex justify-end gap-2 px-0 pb-0">
-										<button
-											type="button"
-											class="uk-button uk-button-default uk-button-small"
-											_={ safeHyperscriptCopy(fmt.Sprintf("deploy-error-pre-%d", item.ID), i18n.T(ctx, "Clipboard", i18n.Default("Copied to clipboard!"))) }
-										>
-											<span uk-icon="icon: copy; ratio: 0.8" class="mr-1"></span>
-											<span>{ i18n.T(ctx, "Copy Error", i18n.Default("Copy Error")) }</span>
-										</button>
-										<button class="uk-button uk-button-primary uk-button-small uk-modal-close" type="button">
-											{ i18n.T(ctx, "Close", i18n.Default("Close")) }
-										</button>
-									</div>
-								</div>
-							</div>
 						} else {
 							if item.Installed.IsZero() {
 								{ i18n.T(ctx, "In Progress", i18n.Default("In Progress")) }
@@ -267,7 +243,7 @@ templ DeploymentsTable(c echo.Context, p partials.PaginationAndSort, agentId str
 							}
 						}
 					</td>
-					<td class="!align-middle">
+					<td class="w-36 !align-middle">
 						if !item.Installed.IsZero() {
 							if item.Updated.IsZero() {
 								{ i18n.T(ctx, "In Progress", i18n.Default("In Progress")) }
@@ -276,12 +252,12 @@ templ DeploymentsTable(c echo.Context, p partials.PaginationAndSort, agentId str
 							}
 						}
 					</td>
-					<td class="!align-middle">
-						<div class="flex items-center gap-4">
+					<td class="w-24 text-right !align-middle">
+						<div class="flex items-center justify-end gap-4">
 							if item.Installed.IsZero() && item.Failed {
 								<form>
 									<input type="hidden" name="filterByPackageId" value={ item.PackageID }/>
-									<input type="hidden" name="filterByPackageName" value={ item.Name }/>
+									<input type="hidden" name="filterByPackageName" value={ displayName }/>
 									<input type="hidden" name="filterByPackageBranch" value={ item.Branch }/>
 									<input type="hidden" name="filterByPackageBrewType" value={ item.BrewType }/>
 									<input type="hidden" name="filterByPackageVerified" value={ strconv.FormatBool(item.Verified) }/>
@@ -299,7 +275,7 @@ templ DeploymentsTable(c echo.Context, p partials.PaginationAndSort, agentId str
 							if !item.Installed.IsZero() {
 								<form>
 									<input type="hidden" name="filterByPackageId" value={ item.PackageID }/>
-									<input type="hidden" name="filterByPackageName" value={ item.Name }/>
+									<input type="hidden" name="filterByPackageName" value={ displayName }/>
 									<input type="hidden" name="filterByPackageBranch" value={ item.Branch }/>
 									<input type="hidden" name="filterByPackageBrewType" value={ item.BrewType }/>
 									<input type="hidden" name="filterByPackageVerified" value={ strconv.FormatBool(item.Verified) }/>
@@ -316,7 +292,7 @@ templ DeploymentsTable(c echo.Context, p partials.PaginationAndSort, agentId str
 							}
 							<form>
 								<input type="hidden" name="filterByPackageId" value={ item.PackageID }/>
-								<input type="hidden" name="filterByPackageName" value={ item.Name }/>
+								<input type="hidden" name="filterByPackageName" value={ displayName }/>
 								<input type="hidden" name="filterByPackageBranch" value={ item.Branch }/>
 								<input type="hidden" name="filterByPackageBrewType" value={ item.BrewType }/>
 								<input type="hidden" name="filterByPackageVerified" value={ strconv.FormatBool(item.Verified) }/>
@@ -336,5 +312,45 @@ templ DeploymentsTable(c echo.Context, p partials.PaginationAndSort, agentId str
 			}
 		</tbody>
 	</table>
+	for _, item := range packages {
+		if item.Failed {
+			{{
+				modalDisplayName := item.Name
+				if modalDisplayName == "" {
+					modalDisplayName = item.PackageID
+				}
+			}}
+			<div id={ fmt.Sprintf("deploy-error-modal-%d", item.ID) } uk-modal>
+				<div class="uk-modal-dialog uk-modal-body">
+					<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
+					<h2 class="uk-modal-title flex items-center gap-2 text-red-600">
+						<span uk-icon="icon: warning"></span>
+						<span>{ i18n.T(ctx, "Deployment Error", i18n.Default("Deployment Error")) }</span>
+					</h2>
+					<p class="uk-text-meta">{ modalDisplayName }</p>
+					<pre id={ fmt.Sprintf("deploy-error-pre-%d", item.ID) } class="uk-overflow-auto p-3 bg-gray-100 rounded text-xs select-all text-red-700 max-h-96">
+						if item.MoreInfo != "" {
+							{ item.MoreInfo }
+						} else {
+							{ i18n.T(ctx, "agents.could_not_deploy", i18n.Default("Could not deploy package")) }
+						}
+					</pre>
+					<div class="uk-modal-footer uk-text-right flex justify-end gap-2 px-0 pb-0">
+						<button
+							type="button"
+							class="uk-button uk-button-default uk-button-small"
+							_={ safeHyperscriptCopy(fmt.Sprintf("deploy-error-pre-%d", item.ID), i18n.T(ctx, "Clipboard", i18n.Default("Copied to clipboard!"))) }
+						>
+							<span uk-icon="icon: copy; ratio: 0.8" class="mr-1"></span>
+							<span>{ i18n.T(ctx, "Copy Error", i18n.Default("Copy Error")) }</span>
+						</button>
+						<button class="uk-button uk-button-primary uk-button-small uk-modal-close" type="button">
+							{ i18n.T(ctx, "Close", i18n.Default("Close")) }
+						</button>
+					</div>
+				</div>
+			</div>
+		}
+	}
 	@partials.Pagination(c, p, "post", "#deployments-results", "innerHTML", string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/computers/%s/deploy", agentId)))), itemsPerPage)
 }

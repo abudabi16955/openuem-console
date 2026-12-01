@@ -21,8 +21,12 @@ import (
 )
 
 type Model struct {
-	Client   *ent.Client
-	VaultKey []byte
+	Client              *ent.Client
+	VaultKey            []byte
+	Dialect             string
+	BeforePackageDelete func() error
+	BeforePackageCommit func() error
+	RestorePackageFile  func(string, string) error
 }
 
 func New(dbUrl string, driverName, domain string) (*Model, error) {
@@ -38,6 +42,7 @@ func New(dbUrl string, driverName, domain string) (*Model, error) {
 			return nil, fmt.Errorf("could not connect with Postgres database: %v", err)
 		}
 		model.Client = ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		model.Dialect = dialect.Postgres
 	default:
 		return nil, fmt.Errorf("unsupported DB driver")
 	}

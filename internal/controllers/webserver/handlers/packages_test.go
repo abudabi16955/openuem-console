@@ -17,16 +17,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alexedwards/scs/v2"
 	"github.com/google/uuid"
 	"github.com/invopop/ctxi18n"
 	"github.com/labstack/echo/v4"
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/open-uem/ent/enttest"
 	"github.com/open-uem/ent/selfservicepackage"
+	"github.com/open-uem/openuem-console/internal/controllers/sessions"
 	"github.com/open-uem/openuem-console/internal/icons"
 	"github.com/open-uem/openuem-console/internal/models"
 	"github.com/open-uem/openuem-console/internal/views/locales"
@@ -91,7 +94,7 @@ func TestPackages_DownloadAuth(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, he.Code)
 	})
 
-	t.Run("authorized with TLS peer certificate", func(t *testing.T) {
+	t.Run("denied with TLS peer certificate when CA is not configured", func(t *testing.T) {
 		cert, _ := generateTestCert(t)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+uuid.New().String(), nil)
@@ -102,14 +105,13 @@ func TestPackages_DownloadAuth(t *testing.T) {
 		c.SetParamValues(uuid.New().String())
 
 		err := h.DownloadPackage(c)
-		// Should pass auth and fail with 404 Not Found since package doesn't exist
 		assert.Error(t, err)
 		he, ok := err.(*echo.HTTPError)
 		require.True(t, ok)
-		assert.Equal(t, http.StatusNotFound, he.Code)
+		assert.Equal(t, http.StatusUnauthorized, he.Code)
 	})
 
-	t.Run("authorized with Client-Cert header", func(t *testing.T) {
+	t.Run("denied with forged Client-Cert header", func(t *testing.T) {
 		_, encodedCert := generateTestCert(t)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+uuid.New().String(), nil)
@@ -123,7 +125,7 @@ func TestPackages_DownloadAuth(t *testing.T) {
 		assert.Error(t, err)
 		he, ok := err.(*echo.HTTPError)
 		require.True(t, ok)
-		assert.Equal(t, http.StatusNotFound, he.Code)
+		assert.Equal(t, http.StatusUnauthorized, he.Code)
 	})
 }
 
@@ -131,6 +133,20 @@ func cryptoTLSStub(cert *x509.Certificate) *tls.ConnectionState {
 	return &tls.ConnectionState{
 		PeerCertificates: []*x509.Certificate{cert},
 	}
+}
+
+func withPackageSession(t *testing.T, h *Handler, model *models.Model, request *http.Request) *http.Request {
+	t.Helper()
+	const uid = "package-test-user"
+	if _, err := model.GetUserById(uid); err != nil {
+		model.Client.User.Create().SetID(uid).SetName("Package Test").SaveX(t.Context())
+	}
+	manager := scs.New()
+	ctx, err := manager.Load(request.Context(), "")
+	require.NoError(t, err)
+	manager.Put(ctx, "uid", uid)
+	h.SessionManager = &sessions.SessionManager{Manager: manager}
+	return request.WithContext(ctx)
 }
 
 func TestPackages_DownloadPackageContent(t *testing.T) {
@@ -142,8 +158,6 @@ func TestPackages_DownloadPackageContent(t *testing.T) {
 	h := &Handler{
 		Model: model,
 	}
-
-	cert, _ := generateTestCert(t)
 
 	// Create a dummy package file
 	tmpDir := t.TempDir()
@@ -177,7 +191,7 @@ func TestPackages_DownloadPackageContent(t *testing.T) {
 
 	// Request download
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkg.ID.String(), nil)
-	req.TLS = cryptoTLSStub(cert)
+	req = withPackageSession(t, h, model, req)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetParamNames("id")
@@ -200,8 +214,6 @@ func TestPackages_DownloadHTTPSRedirect(t *testing.T) {
 		Model: model,
 	}
 
-	cert, _ := generateTestCert(t)
-
 	pkg, err := model.CreateSelfServicePackage(
 		t.Context(),
 		"HTTPS Package",
@@ -221,7 +233,7 @@ func TestPackages_DownloadHTTPSRedirect(t *testing.T) {
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkg.ID.String(), nil)
-	req.TLS = cryptoTLSStub(cert)
+	req = withPackageSession(t, h, model, req)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetParamNames("id")
@@ -242,8 +254,6 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	h := &Handler{
 		Model: model,
 	}
-
-	cert, _ := generateTestCert(t)
 
 	msiPkg, err := model.CreateSelfServicePackage(
 		t.Context(),
@@ -336,7 +346,7 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
-	req.TLS = cryptoTLSStub(cert)
+	req = withPackageSession(t, h, model, req)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
@@ -508,6 +518,28 @@ func TestPackages_SaveUploadAndValidation(t *testing.T) {
 		assert.Equal(t, "innerHTML", rec.Header().Get("HX-Reswap"))
 	})
 
+	t.Run("assign package and keep duplicate error in modal", func(t *testing.T) {
+		pkg := model.Client.SelfServicePackage.Query().OnlyX(t.Context())
+		profile := model.Client.Profile.Create().SetName("Deployment").AddTenantIDs(defaultTenant.ID).SaveX(t.Context())
+		form := url.Values{"profile_id": {strconv.Itoa(profile.ID)}}
+		request := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/software/packages/"+pkg.ID.String()+"/assign", strings.NewReader(form.Encode())).WithContext(initLocalesForTest(t))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+			c.SetParamNames("id")
+			c.SetParamValues(pkg.ID.String())
+			c.Set("csrf", "test-csrf")
+			require.NoError(t, h.AssignPackage(c))
+			return rec
+		}
+		assert.Equal(t, "/tenant/1/software/packages", request().Header().Get("HX-Redirect"))
+		duplicate := request()
+		assert.Contains(t, duplicate.Body.String(), "already assigned")
+		assert.Equal(t, "#assign-package-error-"+pkg.ID.String(), duplicate.Header().Get("HX-Retarget"))
+		model.Client.Task.Delete().ExecX(t.Context())
+	})
+
 	t.Run("delete package", func(t *testing.T) {
 		all, err := model.GetAllSelfServicePackages(t.Context())
 		require.NoError(t, err)
@@ -528,6 +560,19 @@ func TestPackages_SaveUploadAndValidation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, remaining)
 	})
+
+	t.Run("invalid delete ID targets existing page error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/packages/not-a-uuid", nil).WithContext(initLocalesForTest(t))
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues("not-a-uuid")
+		c.Set("csrf", "test-csrf")
+		require.NoError(t, h.DeletePackage(c))
+		assert.Equal(t, "#error", rec.Header().Get("HX-Retarget"))
+		assert.Equal(t, "outerHTML show:window:top", rec.Header().Get("HX-Reswap"))
+		assert.Contains(t, rec.Body.String(), "Invalid package ID")
+	})
 }
 
 func TestPackages_CustomIconPersistenceAndPriority(t *testing.T) {
@@ -539,8 +584,6 @@ func TestPackages_CustomIconPersistenceAndPriority(t *testing.T) {
 	h := &Handler{
 		Model: model,
 	}
-
-	cert, _ := generateTestCert(t)
 
 	// Custom user uploaded icon for a package named "Mozilla Firefox"
 	customPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -570,7 +613,7 @@ func TestPackages_CustomIconPersistenceAndPriority(t *testing.T) {
 
 	// 1. Call APIGetPackages
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
-	req.TLS = cryptoTLSStub(cert)
+	req = withPackageSession(t, h, model, req)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
@@ -598,8 +641,6 @@ func TestPackages_BrandFallbackWithoutUpload(t *testing.T) {
 		Model: model,
 	}
 
-	cert, _ := generateTestCert(t)
-
 	// Package named "Mozilla Firefox" created without an uploaded custom icon
 	ffPkg, err := model.CreateSelfServicePackage(
 		t.Context(),
@@ -621,7 +662,7 @@ func TestPackages_BrandFallbackWithoutUpload(t *testing.T) {
 
 	// Call APIGetPackages
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
-	req.TLS = cryptoTLSStub(cert)
+	req = withPackageSession(t, h, model, req)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
