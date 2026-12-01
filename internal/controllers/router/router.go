@@ -120,59 +120,66 @@ func staticAssets(e *echo.Echo, cwd string) string {
 }
 
 func customHTTPErrorHandler(err error, c echo.Context) {
-	if he, ok := err.(*echo.HTTPError); ok {
-		c.Response().Header().Set(echo.HeaderContentType, echo.MIMETextHTML)
-		switch he.Code {
-		case http.StatusNotFound:
-			if err := views.ErrorPage("404", "Page Not Found").Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
-		case http.StatusInternalServerError:
-			message := "Internal server error"
-			if he.Message != nil {
-				message = he.Message.(string)
-			}
+	// The response may already have been written (for example an upgraded
+	// connection or a partially streamed download), in which case the status
+	// can no longer be changed.
+	if c.Response().Committed {
+		return
+	}
 
-			if err := views.ErrorPage("503", message).Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
-		case http.StatusUnauthorized:
-			message := "Unauthorized Access"
-			if he.Message != nil {
-				message = he.Message.(string)
-			}
+	he, ok := err.(*echo.HTTPError)
+	if !ok {
+		c.Logger().Error(err)
+		he = echo.NewHTTPError(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
+	}
 
-			if err := views.ErrorPage("401", message).Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
-		case http.StatusTooManyRequests:
-			message := "Too many requests, try again later"
-			if err := views.ErrorPage("429", message).Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
-		case http.StatusForbidden:
-			message := "Forbidden"
-			if he.Message != nil {
-				message = he.Message.(string)
-			}
+	code := he.Code
+	message := http.StatusText(code)
+	if m, isString := he.Message.(string); isString && m != "" {
+		message = m
+	} else if he.Message != nil && !isString {
+		message = fmt.Sprintf("%v", he.Message)
+	}
 
-			if err := views.ErrorPage("403", message).Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
-		case http.StatusMethodNotAllowed:
-			if err := views.ErrorPage("405", "Method Not Allowed").Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
-		case http.StatusRequestEntityTooLarge:
-			if err := views.ErrorPage("413", "Request Entity Too Large").Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
-		default:
-			if err := views.ErrorPage(strconv.Itoa(he.Code), err.Error()).Render(c.Request().Context(), c.Response().Writer); err != nil {
-				c.Logger().Error(err)
-			}
+	// API clients (the endpoint agent and other integrations) expect a real
+	// status code and a machine readable JSON body, never an HTML error page
+	// served with HTTP 200.
+	if strings.HasPrefix(c.Request().URL.Path, "/api/") {
+		c.Response().Header().Set(echo.HeaderContentType, echo.MIMEApplicationJSONCharsetUTF8)
+		if err := c.JSON(code, map[string]string{"message": message}); err != nil {
+			c.Logger().Error(err)
 		}
-	} else {
+		return
+	}
+
+	switch code {
+	case http.StatusNotFound:
+		message = "Page Not Found"
+	case http.StatusInternalServerError:
+		if message == "" {
+			message = "Internal server error"
+		}
+	case http.StatusUnauthorized:
+		if message == "" {
+			message = "Unauthorized Access"
+		}
+	case http.StatusTooManyRequests:
+		message = "Too many requests, try again later"
+	case http.StatusForbidden:
+		if message == "" {
+			message = "Forbidden"
+		}
+	case http.StatusMethodNotAllowed:
+		message = "Method Not Allowed"
+	case http.StatusRequestEntityTooLarge:
+		message = "Request Entity Too Large"
+	}
+
+	// Commit the status code before templ writes the body to the raw writer.
+	// Without this the browser and API clients always see HTTP 200.
+	c.Response().Header().Set(echo.HeaderContentType, echo.MIMETextHTMLCharsetUTF8)
+	c.Response().WriteHeader(code)
+	if err := views.ErrorPage(strconv.Itoa(code), message).Render(c.Request().Context(), c.Response().Writer); err != nil {
 		c.Logger().Error(err)
 	}
 }

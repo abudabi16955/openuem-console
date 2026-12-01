@@ -117,11 +117,20 @@ func (h *Handler) authenticatePackageRequest(c echo.Context) (*packageRequestIde
 	}
 	trustedCAPool := x509.NewCertPool()
 	trustedCAPool.AddCert(caCert)
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: trustedCAPool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+	// Agent certificates are issued by the worker with the ServerAuth extended
+	// key usage (the certificate also secures the agent services), so both
+	// usages must be accepted for the mTLS package API.
+	verifyOptions := x509.VerifyOptions{
+		Roots:     trustedCAPool,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+	}
+	if _, err := cert.Verify(verifyOptions); err != nil {
+		c.Logger().Warnf("package API: client certificate %d verification failed: %v", cert.SerialNumber, err)
 		return nil, false
 	}
 	agentID, tenantID, err := h.Model.AuthenticatePackageAgent(c.Request().Context(), cert.SerialNumber.Int64())
 	if err != nil {
+		c.Logger().Warnf("package API: agent certificate %d rejected: %v", cert.SerialNumber, err)
 		return nil, false
 	}
 	return &packageRequestIdentity{AgentID: agentID, TenantID: tenantID}, true

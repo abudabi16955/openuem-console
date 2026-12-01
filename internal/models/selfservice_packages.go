@@ -32,7 +32,8 @@ func (m *Model) AuthenticatePackageAgent(ctx context.Context, serial int64) (str
 	if err != nil {
 		return "", 0, err
 	}
-	endpoint, err := m.Client.Agent.Query().Where(agent.ID(cert.UID), agent.AgentStatusEQ(agent.AgentStatusEnabled)).WithSite(func(q *ent.SiteQuery) { q.WithTenant() }).Only(ctx)
+
+	endpoint, err := m.agentForPackageCertificate(ctx, cert)
 	if err != nil {
 		return "", 0, err
 	}
@@ -40,6 +41,58 @@ func (m *Model) AuthenticatePackageAgent(ctx context.Context, serial int64) (str
 		return "", 0, errors.New("agent tenant scope is invalid")
 	}
 	return endpoint.ID, endpoint.Edges.Site[0].Edges.Tenant.ID, nil
+}
+
+// agentForPackageCertificate resolves an enabled agent from an agent
+// certificate. Certificates issued by the worker are stored without the
+// certificate UID (see openuem-worker cert-manager), so when the UID is empty
+// the agent is resolved from the certificate description, which the worker
+// writes as "<hostname>.<domain> agent certificate".
+func (m *Model) agentForPackageCertificate(ctx context.Context, cert *ent.Certificate) (*ent.Agent, error) {
+	if cert == nil {
+		return nil, errors.New("agent certificate is required")
+	}
+
+	enabledAgent := m.Client.Agent.Query().
+		Where(agent.AgentStatusEQ(agent.AgentStatusEnabled)).
+		WithSite(func(q *ent.SiteQuery) { q.WithTenant() })
+
+	if cert.UID != "" {
+		return enabledAgent.Where(agent.ID(cert.UID)).Only(ctx)
+	}
+
+	for _, hostname := range certificateAgentHostnames(cert.Description) {
+		endpoints, err := enabledAgent.Clone().Where(agent.HostnameEqualFold(hostname)).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(endpoints) == 1 {
+			return endpoints[0], nil
+		}
+		if len(endpoints) > 1 {
+			return nil, fmt.Errorf("agent certificate owner is ambiguous: %d enabled agents use hostname %q", len(endpoints), hostname)
+		}
+	}
+
+	return nil, fmt.Errorf("agent certificate %d is not associated with an enabled agent", cert.ID)
+}
+
+// certificateAgentHostnames returns the hostname candidates encoded in the
+// worker generated certificate description ("<dnsname> agent certificate").
+func certificateAgentHostnames(description string) []string {
+	const suffix = " agent certificate"
+	if !strings.HasSuffix(description, suffix) {
+		return nil
+	}
+	dnsName := strings.TrimSuffix(description, suffix)
+	if dnsName == "" {
+		return nil
+	}
+	candidates := []string{dnsName}
+	if idx := strings.IndexByte(dnsName, '.'); idx > 0 {
+		candidates = append(candidates, dnsName[:idx])
+	}
+	return candidates
 }
 
 func (m *Model) AgentCanDownloadSelfServicePackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID) bool {
