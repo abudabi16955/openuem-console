@@ -66,7 +66,25 @@ func TestPackagesTableModalsOutsideTableAfterFilter(t *testing.T) {
 		require.Greater(t, modalIdx, 0, "expected %s in rendered output", modalID)
 		require.Greater(t, modalIdx, tableEnd, "%s must be rendered after </table>", modalID)
 		require.NotContains(t, tbodyContent, modalIDAttr, "%s must not be rendered inside <tbody>", modalID)
+
+		// The modal must be hidden by the committed stylesheet before UIkit
+		// initializes it. Swapped HTMX content is not guaranteed to be mounted
+		// by UIkit, so relying on the uk-modal attribute alone leaves the
+		// dialog content in the normal flow and breaks the page layout.
+		tagEnd := strings.Index(html[modalIdx:], ">")
+		require.Greater(t, tagEnd, 0, "expected a complete tag for %s", modalID)
+		modalTag := html[modalIdx : modalIdx+tagEnd+1]
+		require.Contains(t, modalTag, `class="uk-modal"`, "%s must carry the static uk-modal class", modalID)
+		require.Contains(t, modalTag, `uk-modal`, "%s must keep the uk-modal attribute for UIkit", modalID)
 	}
+
+	// The creation modal is part of the same swapped fragment and needs the
+	// same static hiding class.
+	newModalIdx := strings.Index(html, `id="new-package-modal"`)
+	require.Greater(t, newModalIdx, 0, "expected the new package modal in rendered output")
+	newModalTagEnd := strings.Index(html[newModalIdx:], ">")
+	require.Greater(t, newModalTagEnd, 0)
+	require.Contains(t, html[newModalIdx:newModalIdx+newModalTagEnd+1], `class="uk-modal"`)
 
 	// Every data row must keep the same cell count as the header row.
 	theadStart := strings.Index(html, "<thead>")
