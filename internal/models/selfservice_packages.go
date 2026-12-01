@@ -53,28 +53,58 @@ func (m *Model) agentForPackageCertificate(ctx context.Context, cert *ent.Certif
 		return nil, errors.New("agent certificate is required")
 	}
 
-	enabledAgent := m.Client.Agent.Query().
-		Where(agent.AgentStatusEQ(agent.AgentStatusEnabled)).
-		WithSite(func(q *ent.SiteQuery) { q.WithTenant() })
+	withTenant := func(q *ent.AgentQuery) *ent.AgentQuery {
+		return q.WithSite(func(q *ent.SiteQuery) { q.WithTenant() })
+	}
 
 	if cert.UID != "" {
-		return enabledAgent.Where(agent.ID(cert.UID)).Only(ctx)
+		return withTenant(m.Client.Agent.Query().
+			Where(agent.AgentStatusEQ(agent.AgentStatusEnabled), agent.ID(cert.UID))).Only(ctx)
 	}
 
-	for _, hostname := range certificateAgentHostnames(cert.Description) {
-		endpoints, err := enabledAgent.Clone().Where(agent.HostnameEqualFold(hostname)).All(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if len(endpoints) == 1 {
-			return endpoints[0], nil
-		}
-		if len(endpoints) > 1 {
-			return nil, fmt.Errorf("agent certificate owner is ambiguous: %d enabled agents use hostname %q", len(endpoints), hostname)
-		}
+	hostnames := certificateAgentHostnames(cert.Description)
+	if len(hostnames) == 0 {
+		return nil, fmt.Errorf("agent certificate %d has no agent hostname", cert.ID)
 	}
 
-	return nil, fmt.Errorf("agent certificate %d is not associated with an enabled agent", cert.ID)
+	// The full hostname is authoritative across every agent status and tenant:
+	// if it has an owner the certificate belongs to that agent only. A matching
+	// disabled agent must reject the request; it must never fall through to the
+	// short hostname, which could resolve an enabled agent of another tenant.
+	owners, err := withTenant(m.Client.Agent.Query().Where(agent.HostnameEqualFold(hostnames[0]))).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owners) > 0 {
+		if len(owners) > 1 {
+			return nil, fmt.Errorf("agent certificate owner is ambiguous: %d agents use hostname %q", len(owners), hostnames[0])
+		}
+		if owners[0].AgentStatus != agent.AgentStatusEnabled {
+			return nil, fmt.Errorf("agent %q for certificate %d is %s", hostnames[0], cert.ID, owners[0].AgentStatus)
+		}
+		return owners[0], nil
+	}
+
+	// Without a full hostname owner, fall back to the short hostname only when
+	// it identifies exactly one agent in the whole installation, regardless of
+	// tenant or status.
+	if len(hostnames) < 2 {
+		return nil, fmt.Errorf("agent certificate %d is not associated with an agent", cert.ID)
+	}
+	owners, err = withTenant(m.Client.Agent.Query().Where(agent.HostnameEqualFold(hostnames[1]))).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owners) == 0 {
+		return nil, fmt.Errorf("agent certificate %d is not associated with an agent", cert.ID)
+	}
+	if len(owners) > 1 {
+		return nil, fmt.Errorf("agent certificate owner is ambiguous: %d agents use hostname %q", len(owners), hostnames[1])
+	}
+	if owners[0].AgentStatus != agent.AgentStatusEnabled {
+		return nil, fmt.Errorf("agent %q for certificate %d is %s", hostnames[1], cert.ID, owners[0].AgentStatus)
+	}
+	return owners[0], nil
 }
 
 // certificateAgentHostnames returns the hostname candidates encoded in the

@@ -88,3 +88,49 @@ func TestAuthenticatePackageAgentRejectsDisabledAgent(t *testing.T) {
 	_, _, err := model.AuthenticatePackageAgent(ctx, serial)
 	require.Error(t, err)
 }
+
+func TestAuthenticatePackageAgentRejectsDisabledFullNameInsteadOfOtherTenantShortName(t *testing.T) {
+	ctx, client, model, _, siteOne := newPackageAgentFixture(t)
+	tenantTwo := client.Tenant.Create().SetDescription("Tenant 2").SaveX(ctx)
+	siteTwo := client.Site.Create().SetDescription("Site 2").SetTenantID(tenantTwo.ID).SaveX(ctx)
+
+	// Full hostname owner exists in tenant 1 but is disabled. The certificate
+	// stays valid, so it must be rejected instead of falling back to the short
+	// hostname "foo" that belongs to an enabled agent in tenant 2.
+	client.Agent.Create().SetID(uuid.NewString()).SetHostname("foo.corp.example").SetOs("windows").
+		SetAgentStatus(agent.AgentStatusDisabled).AddSiteIDs(siteOne.ID).SaveX(ctx)
+	client.Agent.Create().SetID(uuid.NewString()).SetHostname("foo").SetOs("windows").
+		SetAgentStatus(agent.AgentStatusEnabled).AddSiteIDs(siteTwo.ID).SaveX(ctx)
+
+	const serial = int64(1004)
+	client.Certificate.Create().SetID(serial).SetType(certificate.TypeAgent).
+		SetDescription("foo.corp.example agent certificate").
+		SetExpiry(time.Now().Add(24 * time.Hour)).SaveX(ctx)
+
+	gotAgent, gotTenant, err := model.AuthenticatePackageAgent(ctx, serial)
+	require.Error(t, err)
+	require.Empty(t, gotAgent)
+	require.Zero(t, gotTenant)
+}
+
+func TestAuthenticatePackageAgentPrefersEnabledFullNameOverShortName(t *testing.T) {
+	ctx, client, model, tenant, site := newPackageAgentFixture(t)
+	tenantTwo := client.Tenant.Create().SetDescription("Tenant 2").SaveX(ctx)
+	siteTwo := client.Site.Create().SetDescription("Site 2").SetTenantID(tenantTwo.ID).SaveX(ctx)
+
+	fullOwner := uuid.NewString()
+	client.Agent.Create().SetID(fullOwner).SetHostname("foo.corp.example").SetOs("windows").
+		SetAgentStatus(agent.AgentStatusEnabled).AddSiteIDs(site.ID).SaveX(ctx)
+	client.Agent.Create().SetID(uuid.NewString()).SetHostname("foo").SetOs("windows").
+		SetAgentStatus(agent.AgentStatusEnabled).AddSiteIDs(siteTwo.ID).SaveX(ctx)
+
+	const serial = int64(1005)
+	client.Certificate.Create().SetID(serial).SetType(certificate.TypeAgent).
+		SetDescription("foo.corp.example agent certificate").
+		SetExpiry(time.Now().Add(24 * time.Hour)).SaveX(ctx)
+
+	gotAgent, gotTenant, err := model.AuthenticatePackageAgent(ctx, serial)
+	require.NoError(t, err)
+	require.Equal(t, fullOwner, gotAgent)
+	require.Equal(t, tenant.ID, gotTenant)
+}

@@ -123,3 +123,37 @@ func TestAuthenticatePackageRequestRejectsCertificateFromOtherCA(t *testing.T) {
 	_, authorized := h.authenticatePackageRequest(c)
 	require.False(t, authorized)
 }
+
+func TestAuthenticatePackageRequestRejectsDisabledFullHostnameBeforeOtherTenant(t *testing.T) {
+	ctx := t.Context()
+	client := enttest.Open(t, "sqlite3", "file:package-api-tenant-isolation?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := &models.Model{Client: client}
+
+	tenantOne := client.Tenant.Create().SetDescription("Tenant 1").SaveX(ctx)
+	siteOne := client.Site.Create().SetDescription("Site 1").SetTenantID(tenantOne.ID).SaveX(ctx)
+	tenantTwo := client.Tenant.Create().SetDescription("Tenant 2").SaveX(ctx)
+	siteTwo := client.Site.Create().SetDescription("Site 2").SetTenantID(tenantTwo.ID).SaveX(ctx)
+
+	client.Agent.Create().SetID(uuid.NewString()).SetHostname("foo.corp.example").SetOs("windows").
+		SetAgentStatus(agent.AgentStatusDisabled).AddSiteIDs(siteOne.ID).SaveX(ctx)
+	client.Agent.Create().SetID(uuid.NewString()).SetHostname("foo").SetOs("windows").
+		SetAgentStatus(agent.AgentStatusEnabled).AddSiteIDs(siteTwo.ID).SaveX(ctx)
+
+	ca, caKey, caPath := generateAgentAuthCA(t)
+	const serial = int64(424244)
+	agentCert := generateWorkerAgentCertificate(t, ca, caKey, serial, "foo.corp.example")
+	client.Certificate.Create().SetID(serial).SetType(certificate.TypeAgent).
+		SetDescription("foo.corp.example agent certificate").
+		SetExpiry(agentCert.NotAfter).SaveX(ctx)
+
+	h := &Handler{Model: model, CACertPath: caPath}
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{agentCert}}
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	identity, authorized := h.authenticatePackageRequest(c)
+	require.False(t, authorized)
+	require.Nil(t, identity)
+}
