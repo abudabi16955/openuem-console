@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/open-uem/ent"
+	"github.com/open-uem/ent/predicate"
 	"github.com/open-uem/ent/profile"
 	"github.com/open-uem/ent/profileissue"
 	"github.com/open-uem/ent/site"
@@ -14,9 +15,33 @@ import (
 	"github.com/open-uem/openuem-console/internal/views/partials"
 )
 
-func (m *Model) CountAllProfiles(c *partials.CommonInfo) (int, error) {
-	query := m.Client.Profile.Query()
+// profileScopePredicate selects the profiles visible for the active tenant and
+// site. A profile can be global (no tenant/site), tenant wide or linked to one
+// or more sites. A tenant level view must also show profiles attached to its
+// sites, otherwise a profile that is reachable by its direct URL disappears
+// from the list, and a site view must also show tenant wide profiles.
+func profileScopePredicate(tenantID, siteID int) predicate.Profile {
+	if tenantID == -1 {
+		return profile.And(profile.Not(profile.HasSite()), profile.Not(profile.HasTenant()))
+	}
 
+	tenantWide := profile.And(profile.HasTenantWith(tenant.ID(tenantID)), profile.Not(profile.HasSite()))
+	tenantProfiles := profile.Or(
+		profile.HasTenantWith(tenant.ID(tenantID)),
+		profile.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID))),
+	)
+
+	if siteID == -1 {
+		return tenantProfiles
+	}
+
+	return profile.Or(
+		profile.HasSiteWith(site.ID(siteID), site.HasTenantWith(tenant.ID(tenantID))),
+		tenantWide,
+	)
+}
+
+func (m *Model) CountAllProfiles(c *partials.CommonInfo) (int, error) {
 	siteID, err := strconv.Atoi(c.SiteID)
 	if err != nil {
 		return -1, err
@@ -27,17 +52,7 @@ func (m *Model) CountAllProfiles(c *partials.CommonInfo) (int, error) {
 		return -1, err
 	}
 
-	if tenantID == -1 {
-		query = query.Where(profile.And(profile.Not(profile.HasSite()), profile.Not(profile.HasTenant())))
-	} else {
-		if siteID == -1 {
-			query = query.Where(profile.HasTenantWith(tenant.ID(tenantID)), profile.Not(profile.HasSite()))
-		} else {
-			query = query.Where(profile.HasSiteWith(site.ID(siteID), site.HasTenantWith(tenant.ID(tenantID))))
-		}
-	}
-
-	return query.Count(context.Background())
+	return m.Client.Profile.Query().Where(profileScopePredicate(tenantID, siteID)).Count(context.Background())
 }
 
 func (m *Model) GetProfilesByPage(p partials.PaginationAndSort, c *partials.CommonInfo) ([]*ent.Profile, error) {
@@ -58,15 +73,7 @@ func (m *Model) GetProfilesByPage(p partials.PaginationAndSort, c *partials.Comm
 		return nil, err
 	}
 
-	if tenantID == -1 {
-		query = query.Where(profile.And(profile.Not(profile.HasSite()), profile.Not(profile.HasTenant())))
-	} else {
-		if siteID == -1 {
-			query = query.Where(profile.HasTenantWith(tenant.ID(tenantID)), profile.Not(profile.HasSite()))
-		} else {
-			query = query.Where(profile.HasSiteWith(site.ID(siteID), site.HasTenantWith(tenant.ID(tenantID))))
-		}
-	}
+	query = query.Where(profileScopePredicate(tenantID, siteID))
 
 	switch p.SortBy {
 	case "name":
