@@ -973,7 +973,34 @@ func TestPackages_TenantIsolation_DisabledPackage(t *testing.T) {
 		assert.NotEqual(t, pkgDisabled.ID.String(), packages[0]["id"])
 	})
 
-	t.Run("disabled package download returns fail-closed 404", func(t *testing.T) {
+	t.Run("disabled package download returns fail-closed 404 with real file", func(t *testing.T) {
+		// Create a real temporary file with unique content for the disabled package
+		tmpDir := t.TempDir()
+		disabledFilePath := filepath.Join(tmpDir, "disabled_pkg.msi")
+		disabledContent := []byte("DISABLED_PKG_MARKER_123456789")
+		require.NoError(t, os.WriteFile(disabledFilePath, disabledContent, 0o600))
+
+		// Update the disabled package to use the real file
+		_, err := model.UpdateSelfServicePackageForTenant(
+			t.Context(),
+			tenantA.ID,
+			pkgDisabled.ID,
+			pkgDisabled.Name,
+			pkgDisabled.Description,
+			pkgDisabled.Category,
+			pkgDisabled.Version,
+			pkgDisabled.PackageType,
+			pkgDisabled.SourceType,
+			pkgDisabled.SourceURL,
+			disabledFilePath,
+			hex.EncodeToString(sha256.New().Sum(disabledContent)),
+			pkgDisabled.ExecutionContext,
+			pkgDisabled.SilentArgs,
+			pkgDisabled.Icon,
+			pkgDisabled.Enabled,
+		)
+		require.NoError(t, err)
+
 		h := &Handler{Model: model}
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkgDisabled.ID.String(), nil)
 		req = withPackageSession(t, h, model, req)
@@ -982,10 +1009,81 @@ func TestPackages_TenantIsolation_DisabledPackage(t *testing.T) {
 		c.SetParamNames("id")
 		c.SetParamValues(pkgDisabled.ID.String())
 
-		err := h.DownloadPackage(c)
+		err = h.DownloadPackage(c)
 		assert.Error(t, err)
 		he, ok := err.(*echo.HTTPError)
 		require.True(t, ok)
 		assert.Equal(t, http.StatusNotFound, he.Code)
+
+		// Verify the response body does not contain the file content
+		assert.NotContains(t, rec.Body.String(), "DISABLED_PKG_MARKER")
+	})
+}
+
+// TestPackages_TenantIsolation_NoDefaultTenant verifies fail-closed behavior when default tenant is missing.
+func TestPackages_TenantIsolation_NoDefaultTenant(t *testing.T) {
+	e := echo.New()
+	client := enttest.Open(t, "sqlite3", "file:ent?mode=memory&_fk=1")
+	defer client.Close()
+
+	model := &models.Model{Client: client}
+
+	// Intentionally do NOT create a default tenant
+	tenantA := client.Tenant.Create().SetDescription("Tenant A").SetIsDefault(false).SaveX(t.Context())
+
+	pkgA, err := model.CreateSelfServicePackageForTenant(
+		t.Context(),
+		tenantA.ID,
+		"Package A",
+		"Test package",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		"/pkg.msi",
+		"hash123",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		true,
+	)
+	require.NoError(t, err)
+
+	t.Run("APIGetPackages without default tenant returns 401", func(t *testing.T) {
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		err := h.APIGetPackages(c)
+		assert.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusUnauthorized, he.Code)
+
+		// Verify no package data is revealed
+		assert.NotContains(t, rec.Body.String(), pkgA.ID.String())
+		assert.NotContains(t, rec.Body.String(), "Package A")
+	})
+
+	t.Run("DownloadPackage without default tenant returns 401", func(t *testing.T) {
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkgA.ID.String(), nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues(pkgA.ID.String())
+
+		err := h.DownloadPackage(c)
+		assert.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusUnauthorized, he.Code)
+
+		// Verify no file content is revealed
+		assert.NotContains(t, rec.Body.String(), pkgA.ID.String())
 	})
 }

@@ -648,6 +648,11 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 	}
 
+	// Fail-closed: disabled packages are not downloadable, even if they exist
+	if !pkg.Enabled {
+		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
+	}
+
 	// For agents, also verify the package is assigned to this agent
 	if !identity.Session {
 		if !h.Model.AgentCanDownloadSelfServicePackage(c.Request().Context(), identity.AgentID, identity.TenantID, pkgID) {
