@@ -317,3 +317,47 @@ func TestConcurrentAssignDeleteNeverLeavesOrphanTask(t *testing.T) {
 		require.NoError(t, packageErr)
 	}
 }
+
+func TestUploadedEXEProfileAssignmentAndEdit(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:exe-profile?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	a := client.Tenant.Create().SetDescription("Tenant A").SaveX(ctx)
+	b := client.Tenant.Create().SetDescription("Tenant B").SaveX(ctx)
+	profileA := client.Profile.Create().SetName("Tenant A profile").AddTenantIDs(a.ID).SaveX(ctx)
+	profileB := client.Profile.Create().SetName("Tenant B profile").AddTenantIDs(b.ID).SaveX(ctx)
+
+	payload := []byte("example EXE payload")
+	file := filepath.Join(t.TempDir(), "installer.exe")
+	require.NoError(t, os.WriteFile(file, payload, 0o600))
+	exe := uuid.MustParse(createTenantPackage(t, &model, a.ID, "Editor", file, selfservicepackage.PackageTypeExe))
+	otherEXE := uuid.MustParse(createTenantPackage(t, &model, b.ID, "Editor", file, selfservicepackage.PackageTypeExe))
+	detection := EXEProfileDetection{Name: " Example Editor ", Version: " 1.0 ", Timeout: 60}
+
+	require.Error(t, model.AssignSelfServicePackageToProfile(ctx, a.ID, profileA.ID, otherEXE, detection))
+	require.Error(t, model.AssignSelfServicePackageToProfile(ctx, a.ID, profileB.ID, exe, detection))
+	require.ErrorIs(t, model.AssignSelfServicePackageToProfile(ctx, a.ID, profileA.ID, exe, EXEProfileDetection{}), ErrEXEProfileDetection)
+	require.NoError(t, model.AssignSelfServicePackageToProfile(ctx, a.ID, profileA.ID, exe, detection))
+	require.ErrorIs(t, model.AssignSelfServicePackageToProfile(ctx, a.ID, profileA.ID, exe, detection), ErrPackageAlreadyAssigned)
+
+	created := client.Task.Query().WithSelfServicePackage().OnlyX(ctx)
+	require.Equal(t, task.TypeExeInstall, created.Type)
+	require.Equal(t, exe, created.Edges.SelfServicePackage.ID)
+	require.Equal(t, "Example Editor", created.ExeDetectionName)
+	require.Equal(t, "1.0", created.ExeDetectionVersion)
+	require.EqualValues(t, len(payload), created.ExeSize)
+	require.Equal(t, 60, created.Timeout)
+
+	detection.Version = "2.0"
+	require.Error(t, model.UpdateEXEProfileTask(ctx, b.ID, created.ID, "Changed", detection))
+	require.NoError(t, model.UpdateEXEProfileTask(ctx, a.ID, created.ID, "Changed", detection))
+	updated := client.Task.Query().WithSelfServicePackage().OnlyX(ctx)
+	require.Equal(t, task.TypeExeInstall, updated.Type)
+	require.Equal(t, exe, updated.Edges.SelfServicePackage.ID)
+	require.Equal(t, "2.0", updated.ExeDetectionVersion)
+	require.Equal(t, created.Version+1, updated.Version)
+
+	require.ErrorIs(t, model.CloneTask(created.ID, "Cross tenant", profileB.ID, 1), ErrPackageAssignmentUnsupported)
+	require.Equal(t, 1, client.Task.Query().CountX(ctx))
+}

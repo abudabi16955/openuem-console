@@ -608,10 +608,20 @@ func (h *Handler) AssignPackage(c echo.Context) error {
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_profile_id", i18n.Default("Invalid profile ID")), false))
 	}
-	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID); err != nil {
+	var detection []models.EXEProfileDetection
+	if c.FormValue("exe-detection-name") != "" || c.FormValue("exe-detection-version") != "" {
+		fields, err := exeProfileDetection(c)
+		if err != nil {
+			return h.renderPackageModalError(c, fmt.Sprintf("#assign-package-error-%s", packageID), err.Error())
+		}
+		detection = append(detection, fields.WithSite(exeProfileSite(c)))
+	}
+	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID, detection...); err != nil {
 		message := i18n.T(c.Request().Context(), "packages.assign_failed", i18n.Default("Could not assign package to profile"))
 		if errors.Is(err, models.ErrPackageAssignmentUnsupported) {
 			message = i18n.T(c.Request().Context(), "packages.assign_unsupported", i18n.Default("This package type cannot be assigned to a profile"))
+		} else if errors.Is(err, models.ErrEXEProfileDetection) {
+			message = i18n.T(c.Request().Context(), "packages.exe_detection_required", i18n.Default("Enter the exact uninstall registry display name and version and a valid timeout"))
 		} else if errors.Is(err, models.ErrPackageAlreadyAssigned) {
 			message = i18n.T(c.Request().Context(), "packages.already_assigned", i18n.Default("This package is already assigned to the selected profile"))
 		} else if errors.Is(err, models.ErrPackageSourceMissing) {
@@ -641,9 +651,25 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 	if identity.Session {
 		pkg, err = h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
 	} else {
-		pkg, err = h.Model.GetSelfServicePackageForTenant(c.Request().Context(), identity.TenantID, pkgID)
-		if err == nil && !h.Model.AgentCanDownloadSelfServicePackage(c.Request().Context(), identity.AgentID, identity.TenantID, pkgID) {
-			return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
+		ctx := c.Request().Context()
+		pkg, err = h.Model.GetSelfServicePackageForTenant(ctx, identity.TenantID, pkgID)
+		global := false
+		if ent.IsNotFound(err) {
+			candidate, globalErr := h.Model.GetSelfServicePackageForTenant(ctx, -1, pkgID)
+			if globalErr == nil && candidate.PackageType == selfservicepackage.PackageTypeExe && candidate.SourceType == selfservicepackage.SourceTypeUpload {
+				pkg, err, global = candidate, nil, true
+			}
+		}
+		if err == nil {
+			var allowed bool
+			if pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload {
+				allowed = pkg.Enabled && h.Model.AgentCanDownloadUploadedEXE(ctx, identity.AgentID, identity.TenantID, pkgID, global)
+			} else {
+				allowed = h.Model.AgentCanDownloadSelfServicePackage(ctx, identity.AgentID, identity.TenantID, pkgID)
+			}
+			if !allowed {
+				return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
+			}
 		}
 	}
 	if err != nil {

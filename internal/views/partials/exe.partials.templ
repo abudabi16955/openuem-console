@@ -1,0 +1,14 @@
+package partials
+
+import "github.com/invopop/ctxi18n/i18n"
+
+templ EXERegistryFields(name, version, idSuffix string) {
+	<div class="mt-2">
+		<label for={ "exe-detection-name" + idSuffix } class="uk-form-label">{ i18n.T(ctx, "tasks.exe_detection_name", i18n.Default("Uninstall registry display name")) }</label>
+		<input id={ "exe-detection-name" + idSuffix } name="exe-detection-name" class="uk-input" type="text" value={ name } required/>
+	</div>
+	<div class="mt-2">
+		<label for={ "exe-detection-version" + idSuffix } class="uk-form-label">{ i18n.T(ctx, "tasks.exe_detection_version", i18n.Default("Uninstall registry display version")) }</label>
+		<input id={ "exe-detection-version" + idSuffix } name="exe-detection-version" class="uk-input" type="text" value={ version } required/>
+	</div>
+}
