@@ -159,6 +159,9 @@ func TestPackages_DownloadPackageContent(t *testing.T) {
 		Model: model,
 	}
 
+	// Create default tenant for session users
+	defaultTenant := client.Tenant.Create().SetDescription("DefaultTenant").SetIsDefault(true).SaveX(t.Context())
+
 	// Create a dummy package file
 	tmpDir := t.TempDir()
 	dummyFile := filepath.Join(tmpDir, "installer.msi")
@@ -171,8 +174,9 @@ func TestPackages_DownloadPackageContent(t *testing.T) {
 	expectedHash := hex.EncodeToString(hasher.Sum(nil))
 
 	// Create package in DB
-	pkg, err := model.CreateSelfServicePackage(
+	pkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"Test Package",
 		"Description",
 		"General",
@@ -214,8 +218,12 @@ func TestPackages_DownloadHTTPSRedirect(t *testing.T) {
 		Model: model,
 	}
 
-	pkg, err := model.CreateSelfServicePackage(
+	// Create default tenant for session users
+	defaultTenant := client.Tenant.Create().SetDescription("DefaultTenant").SetIsDefault(true).SaveX(t.Context())
+
+	pkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"HTTPS Package",
 		"Description",
 		"General",
@@ -255,8 +263,12 @@ func TestPackages_APIGetPackages(t *testing.T) {
 		Model: model,
 	}
 
-	msiPkg, err := model.CreateSelfServicePackage(
+	// Create default tenant for session users
+	defaultTenant := client.Tenant.Create().SetDescription("DefaultTenant").SetIsDefault(true).SaveX(t.Context())
+
+	msiPkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"Package 1",
 		"Description 1",
 		"General",
@@ -273,8 +285,9 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	exePkg, err := model.CreateSelfServicePackage(
+	exePkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"Mozilla Firefox",
 		"Firefox Browser",
 		"General",
@@ -291,8 +304,9 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	zipPkg, err := model.CreateSelfServicePackage(
+	zipPkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"Archive Package",
 		"ZIP installer",
 		"General",
@@ -309,8 +323,9 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	wingetPkg, err := model.CreateSelfServicePackage(
+	wingetPkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"7-Zip",
 		"File archiver",
 		"General",
@@ -327,8 +342,9 @@ func TestPackages_APIGetPackages(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	_, err = model.CreateSelfServicePackage(
+	_, err = model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"Package Disabled",
 		"Description 2",
 		"General",
@@ -585,11 +601,15 @@ func TestPackages_CustomIconPersistenceAndPriority(t *testing.T) {
 		Model: model,
 	}
 
+	// Create default tenant for session users
+	defaultTenant := client.Tenant.Create().SetDescription("DefaultTenant").SetIsDefault(true).SaveX(t.Context())
+
 	// Custom user uploaded icon for a package named "Mozilla Firefox"
 	customPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
-	ffPkg, err := model.CreateSelfServicePackage(
+	ffPkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"Mozilla Firefox",
 		"Customized Firefox",
 		"Browsers",
@@ -641,9 +661,13 @@ func TestPackages_BrandFallbackWithoutUpload(t *testing.T) {
 		Model: model,
 	}
 
+	// Create default tenant for session users
+	defaultTenant := client.Tenant.Create().SetDescription("DefaultTenant").SetIsDefault(true).SaveX(t.Context())
+
 	// Package named "Mozilla Firefox" created without an uploaded custom icon
-	ffPkg, err := model.CreateSelfServicePackage(
+	ffPkg, err := model.CreateSelfServicePackageForTenant(
 		t.Context(),
+		defaultTenant.ID,
 		"Mozilla Firefox",
 		"Official Winget Package",
 		"Browsers",
@@ -680,4 +704,288 @@ func TestPackages_BrandFallbackWithoutUpload(t *testing.T) {
 	dbPkgAfter, err := model.GetSelfServicePackageByID(t.Context(), ffPkg.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "", dbPkgAfter.Icon, "Database icon field should remain empty when not set by user")
+}
+
+// TestPackages_TenantIsolation_APIGetPackages verifies that session users see only their tenant's packages.
+func TestPackages_TenantIsolation_APIGetPackages(t *testing.T) {
+	e := echo.New()
+	client := enttest.Open(t, "sqlite3", "file:ent?mode=memory&_fk=1")
+	defer client.Close()
+
+	model := &models.Model{Client: client}
+
+	// Create two tenants
+	tenantA := client.Tenant.Create().SetDescription("Tenant A").SetIsDefault(true).SaveX(t.Context())
+	tenantB := client.Tenant.Create().SetDescription("Tenant B").SetIsDefault(false).SaveX(t.Context())
+
+	// Create packages for each tenant
+	pkgA, err := model.CreateSelfServicePackageForTenant(
+		t.Context(),
+		tenantA.ID,
+		"Package A",
+		"Owned by Tenant A",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		"/pkgA.msi",
+		"hashA",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		true,
+	)
+	require.NoError(t, err)
+
+	_, err = model.CreateSelfServicePackageForTenant(
+		t.Context(),
+		tenantB.ID,
+		"Package B",
+		"Owned by Tenant B",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		"/pkgB.msi",
+		"hashB",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		true,
+	)
+	require.NoError(t, err)
+
+	t.Run("tenant A session user lists only tenant A packages", func(t *testing.T) {
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		err := h.APIGetPackages(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var packages []map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &packages))
+
+		// Should see only Package A
+		assert.Len(t, packages, 1, "tenant A user should see exactly 1 package")
+		assert.Equal(t, pkgA.ID.String(), packages[0]["id"])
+		assert.Equal(t, "Package A", packages[0]["name"])
+	})
+}
+
+// TestPackages_TenantIsolation_DownloadPackage verifies that session users cannot download other tenants' packages.
+func TestPackages_TenantIsolation_DownloadPackage(t *testing.T) {
+	e := echo.New()
+	client := enttest.Open(t, "sqlite3", "file:ent?mode=memory&_fk=1")
+	defer client.Close()
+
+	model := &models.Model{Client: client}
+
+	// Create two tenants
+	tenantA := client.Tenant.Create().SetDescription("Tenant A").SetIsDefault(true).SaveX(t.Context())
+	tenantB := client.Tenant.Create().SetDescription("Tenant B").SetIsDefault(false).SaveX(t.Context())
+
+	// Create a package file and packages for each tenant
+	tmpDir := t.TempDir()
+	fileA := filepath.Join(tmpDir, "pkgA.msi")
+	require.NoError(t, os.WriteFile(fileA, []byte("package-a-content"), 0644))
+
+	fileB := filepath.Join(tmpDir, "pkgB.msi")
+	require.NoError(t, os.WriteFile(fileB, []byte("package-b-content"), 0644))
+
+	pkgA, err := model.CreateSelfServicePackageForTenant(
+		t.Context(),
+		tenantA.ID,
+		"Package A",
+		"Owned by Tenant A",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		fileA,
+		"hashA",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		true,
+	)
+	require.NoError(t, err)
+
+	pkgB, err := model.CreateSelfServicePackageForTenant(
+		t.Context(),
+		tenantB.ID,
+		"Package B",
+		"Owned by Tenant B",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		fileB,
+		"hashB",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		true,
+	)
+	require.NoError(t, err)
+
+	t.Run("tenant A user can download own package", func(t *testing.T) {
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkgA.ID.String(), nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues(pkgA.ID.String())
+
+		err := h.DownloadPackage(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, []byte("package-a-content"), rec.Body.Bytes())
+	})
+
+	t.Run("tenant A user cannot download tenant B package (fail-closed 404)", func(t *testing.T) {
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkgB.ID.String(), nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues(pkgB.ID.String())
+
+		err := h.DownloadPackage(c)
+		assert.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusNotFound, he.Code, "should return 404, not expose existence")
+		assert.Equal(t, "Package not found", he.Message)
+	})
+}
+
+// TestPackages_TenantIsolation_InvalidSession verifies that requests without valid tenant context are rejected.
+func TestPackages_TenantIsolation_InvalidSession(t *testing.T) {
+	e := echo.New()
+	client := enttest.Open(t, "sqlite3", "file:ent?mode=memory&_fk=1")
+	defer client.Close()
+
+	model := &models.Model{Client: client}
+	h := &Handler{Model: model}
+
+	t.Run("request without session is rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		err := h.APIGetPackages(c)
+		assert.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusUnauthorized, he.Code)
+	})
+
+	t.Run("download request without session is rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+uuid.New().String(), nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues(uuid.New().String())
+
+		err := h.DownloadPackage(c)
+		assert.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusUnauthorized, he.Code)
+	})
+}
+
+// TestPackages_TenantIsolation_DisabledPackage verifies that disabled packages are not listed.
+func TestPackages_TenantIsolation_DisabledPackage(t *testing.T) {
+	e := echo.New()
+	client := enttest.Open(t, "sqlite3", "file:ent?mode=memory&_fk=1")
+	defer client.Close()
+
+	model := &models.Model{Client: client}
+
+	tenantA := client.Tenant.Create().SetDescription("Tenant A").SetIsDefault(true).SaveX(t.Context())
+
+	// Create both enabled and disabled packages for tenant A
+	pkgEnabled, err := model.CreateSelfServicePackageForTenant(
+		t.Context(),
+		tenantA.ID,
+		"Enabled Package",
+		"This is enabled",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		"/enabled.msi",
+		"hashEnabled",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		true,
+	)
+	require.NoError(t, err)
+
+	pkgDisabled, err := model.CreateSelfServicePackageForTenant(
+		t.Context(),
+		tenantA.ID,
+		"Disabled Package",
+		"This is disabled",
+		"General",
+		"1.0.0",
+		selfservicepackage.PackageTypeMsi,
+		selfservicepackage.SourceTypeUpload,
+		"",
+		"/disabled.msi",
+		"hashDisabled",
+		selfservicepackage.ExecutionContextSystem,
+		"",
+		"",
+		false,
+	)
+	require.NoError(t, err)
+
+	t.Run("API list excludes disabled packages", func(t *testing.T) {
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages", nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		err := h.APIGetPackages(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var packages []map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &packages))
+
+		assert.Len(t, packages, 1, "should only list enabled packages")
+		assert.Equal(t, pkgEnabled.ID.String(), packages[0]["id"])
+		assert.NotEqual(t, pkgDisabled.ID.String(), packages[0]["id"])
+	})
+
+	t.Run("disabled package download returns fail-closed 404", func(t *testing.T) {
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkgDisabled.ID.String(), nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues(pkgDisabled.ID.String())
+
+		err := h.DownloadPackage(c)
+		assert.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusNotFound, he.Code)
+	})
 }

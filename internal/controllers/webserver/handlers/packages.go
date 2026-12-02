@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
-	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/openuem-console/internal/icons"
 	"github.com/open-uem/openuem-console/internal/models"
@@ -101,7 +100,13 @@ func (h *Handler) authenticatePackageRequest(c echo.Context) (*packageRequestIde
 		uid := h.SessionManager.Manager.GetString(c.Request().Context(), "uid")
 		if uid != "" {
 			if user, err := h.Model.GetUserById(uid); err == nil && user != nil {
-				return &packageRequestIdentity{Session: true}, true
+				// For session-authenticated users, use the default tenant
+				// to scope packages by tenant
+				tenant, err := h.Model.GetDefaultTenant()
+				if err != nil {
+					return nil, false
+				}
+				return &packageRequestIdentity{Session: true, TenantID: tenant.ID}, true
 			}
 		}
 	}
@@ -637,17 +642,17 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid package ID")
 	}
 
-	var pkg *ent.SelfServicePackage
-	if identity.Session {
-		pkg, err = h.Model.GetSelfServicePackageByID(c.Request().Context(), pkgID)
-	} else {
-		pkg, err = h.Model.GetSelfServicePackageForTenant(c.Request().Context(), identity.TenantID, pkgID)
-		if err == nil && !h.Model.AgentCanDownloadSelfServicePackage(c.Request().Context(), identity.AgentID, identity.TenantID, pkgID) {
-			return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
-		}
-	}
+	// All paths now use tenant-scoped queries to prevent cross-tenant access
+	pkg, err := h.Model.GetSelfServicePackageForTenant(c.Request().Context(), identity.TenantID, pkgID)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
+	}
+
+	// For agents, also verify the package is assigned to this agent
+	if !identity.Session {
+		if !h.Model.AgentCanDownloadSelfServicePackage(c.Request().Context(), identity.AgentID, identity.TenantID, pkgID) {
+			return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
+		}
 	}
 
 	if pkg.SourceType == selfservicepackage.SourceTypeHTTPS && pkg.SourceURL != "" {
@@ -680,13 +685,8 @@ func (h *Handler) APIGetPackages(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 	}
 
-	var pkgs []*ent.SelfServicePackage
-	var err error
-	if identity.Session {
-		pkgs, err = h.Model.GetAllSelfServicePackages(c.Request().Context())
-	} else {
-		pkgs, err = h.Model.GetSelfServicePackagesForTenant(c.Request().Context(), identity.TenantID)
-	}
+	// All paths now use tenant-scoped queries to prevent cross-tenant access
+	pkgs, err := h.Model.GetSelfServicePackagesForTenant(c.Request().Context(), identity.TenantID)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Could not retrieve packages: %v", err))
 	}
