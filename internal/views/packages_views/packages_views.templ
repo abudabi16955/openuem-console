@@ -233,7 +233,7 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 									</button>
 													if pkg.SourceType == selfservicepackage.SourceTypeUpload && pkg.FilePath != "" {
 														<a
-															href={ templ.URL(fmt.Sprintf("/api/v1/packages/download/%s", pkg.ID.String())) }
+															href={ templ.URL(fmt.Sprintf("/api/v1/packages/download/%s?tenant=%s", pkg.ID.String(), commonInfo.TenantID)) }
 															title={ i18n.T(ctx, "packages.download", i18n.Default("Download")) }
 															class="uk-button uk-button-small uk-button-default"
 															download
@@ -383,7 +383,7 @@ templ NewPackageModal(commonInfo *partials.CommonInfo) {
 				hx-swap="outerHTML"
 				hx-indicator="#new-package-spinner"
 				hx-disabled-elt="#new-package-save-btn"
-				hx-on::after-request="if (event.detail.successful) UIkit.modal('#new-package-modal').hide()"
+				hx-on::after-request="if (event.detail.successful && !event.detail.xhr.getResponseHeader('X-Package-Validation')) UIkit.modal('#new-package-modal').hide()"
 			>
 				<div class="uk-modal-header">
 					<h3 class="uk-modal-title dark:text-white flex items-center gap-2">
@@ -396,7 +396,7 @@ templ NewPackageModal(commonInfo *partials.CommonInfo) {
 					<div class="grid grid-cols-2 gap-4">
 						<div>
 							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.name", i18n.Default("Name")) } <span class="text-red-500">*</span></label>
-							<input type="text" name="name" class="uk-input" placeholder="e.g. Mozilla Firefox" required />
+							<input type="text" name="name" class="uk-input" placeholder="e.g. Mozilla Firefox" />
 						</div>
 						<div>
 							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.version", i18n.Default("Version")) }</label>
@@ -548,7 +548,7 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 				hx-swap="outerHTML"
 				hx-indicator={ fmt.Sprintf("#%s", spinnerID) }
 				hx-disabled-elt={ fmt.Sprintf("#%s", saveBtnID) }
-				hx-on::after-request={ templ.ComponentScript{Call: fmt.Sprintf("if (event.detail.successful) UIkit.modal('#%s').hide()", modalID)} }
+				hx-on::after-request={ templ.ComponentScript{Call: fmt.Sprintf("if (event.detail.successful && !event.detail.xhr.getResponseHeader('X-Package-Validation')) UIkit.modal('#%s').hide()", modalID)} }
 			>
 				<input type="hidden" name="id" value={ pkg.ID.String() } />
 				<div class="uk-modal-header">
@@ -562,7 +562,7 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 					<div class="grid grid-cols-2 gap-4">
 						<div>
 							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.name", i18n.Default("Name")) } <span class="text-red-500">*</span></label>
-							<input type="text" name="name" class="uk-input" value={ pkg.Name } required />
+							<input type="text" name="name" class="uk-input" value={ pkg.Name } />
 						</div>
 						<div>
 							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.version", i18n.Default("Version")) }</label>
@@ -743,7 +743,7 @@ templ DeletePackageModal(pkg *ent.SelfServicePackage, linkedProfiles []*ent.Prof
 				hx-delete={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/packages/%s", pkg.ID.String())))) }
 				hx-target={ fmt.Sprintf("#%s", errorID) }
 				hx-swap="innerHTML"
-				hx-on::after-request={ templ.ComponentScript{Call: fmt.Sprintf("if (event.detail.successful) UIkit.modal('#%s').hide()", modalID)} }
+				hx-on::after-request={ templ.ComponentScript{Call: fmt.Sprintf("if (event.detail.successful && !event.detail.xhr.getResponseHeader('X-Package-Validation')) UIkit.modal('#%s').hide()", modalID)} }
 			>
 				<input type="hidden" name="id" value={ pkg.ID.String() } />
 				<div class="uk-modal-header">

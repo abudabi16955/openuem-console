@@ -101,13 +101,24 @@ func (h *Handler) authenticatePackageRequest(c echo.Context) (*packageRequestIde
 		uid := h.SessionManager.Manager.GetString(c.Request().Context(), "uid")
 		if uid != "" {
 			if user, err := h.Model.GetUserById(uid); err == nil && user != nil {
-				// For session-authenticated users, use the default tenant
-				// to scope packages by tenant
-				tenant, err := h.Model.GetDefaultTenant()
-				if err != nil {
-					return nil, false
+				// A console session is scoped to the tenant selected in the URL
+				// (the same way GetCommonInfo scopes every other view). Falling
+				// back to the default tenant only when no tenant is requested
+				// keeps links from a tenant page pointing at that tenant.
+				tenantID := 0
+				if rawTenant := c.QueryParam("tenant"); rawTenant != "" {
+					if parsed, parseErr := strconv.Atoi(rawTenant); parseErr == nil && parsed > 0 {
+						tenantID = parsed
+					}
 				}
-				return &packageRequestIdentity{Session: true, TenantID: tenant.ID}, true
+				if tenantID == 0 {
+					tenant, err := h.Model.GetDefaultTenant()
+					if err != nil {
+						return nil, false
+					}
+					tenantID = tenant.ID
+				}
+				return &packageRequestIdentity{Session: true, TenantID: tenantID}, true
 			}
 		}
 	}
@@ -201,6 +212,10 @@ func (h *Handler) renderPackageModalError(c echo.Context, target string, message
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-cache")
 	c.Response().Header().Set("HX-Retarget", target)
 	c.Response().Header().Set("HX-Reswap", "innerHTML")
+	// Mark the response as a validation error so the modal's after-request
+	// handler keeps it open (HTMX still treats the 200 response as successful
+	// and swaps the alert into the target).
+	c.Response().Header().Set("X-Package-Validation", "error")
 	return packages_views.PackageModalError(message).Render(c.Request().Context(), c.Response().Writer)
 }
 
