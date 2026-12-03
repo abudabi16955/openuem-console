@@ -82,6 +82,15 @@ templ EditTask(c echo.Context, profileID int, t *ent.Task, reports []*ent.TaskRe
 										<span class="uk-text-small uk-text-muted">{ i18n.T(ctx, "tasks.timeout_help") }</span>
 									</div>
 								</div>
+								if t.Type == task.TypeExeInstall {
+									<div>
+										<p>{ i18n.T(ctx, "tasks.exe_install", i18n.Default("Install uploaded EXE")) }</p>
+										if t.Edges.SelfServicePackage != nil {
+											<p>{ t.Edges.SelfServicePackage.Name }</p>
+										}
+										@partials.EXERegistryFields(t.ExeDetectionName, t.ExeDetectionVersion, "")
+									</div>
+								} else {
 								@partials.SelectTaskAgentType(t)
 								<div id="select-task-type">
 									@partials.SelectTaskType(t, t.AgentType.String())
@@ -112,6 +121,7 @@ templ EditTask(c echo.Context, profileID int, t *ent.Task, reports []*ent.TaskRe
 											@partials.SelectNetbirdTaskSubtype(t)
 									}
 								</div>
+								}
 								if t != nil {
 									<input type="hidden" name="selected-task-type" value={ t.Type.String() }/>
 								}

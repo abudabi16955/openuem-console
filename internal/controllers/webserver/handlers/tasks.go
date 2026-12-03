@@ -10,6 +10,7 @@ import (
 
 	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
+	openuem_ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/task"
 	"github.com/open-uem/openuem-console/internal/models"
 	"github.com/open-uem/openuem-console/internal/views/partials"
@@ -87,6 +88,20 @@ func (h *Handler) EditTask(c echo.Context) error {
 		return RenderError(c, partials.ErrorMessage(fmt.Sprintf("%s : %v", i18n.T(c.Request().Context(), "tasks.edit.no_profile"), err), true))
 	}
 
+	if isEXEProfileTask(task) {
+		tenantID, err := packageTenantID(commonInfo)
+		if err != nil {
+			return err
+		}
+		task, err = h.Model.GetEXEProfileTask(c.Request().Context(), tenantID, exeProfileSite(c), taskId)
+		if err != nil {
+			return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "profiles.edit.retrieve_err"), true))
+		}
+		if c.Request().Method == "POST" {
+			return h.updateEXEProfileTask(c, task, commonInfo)
+		}
+	}
+
 	if c.Request().Method == "POST" {
 		t, err := validateTaskForm(c)
 		if err != nil {
@@ -145,6 +160,45 @@ func (h *Handler) EditTask(c echo.Context) error {
 	return RenderView(c, tasks_views.TasksIndex("| Tasks", tasks_views.EditTask(c, task.Edges.Profile.ID, task, reports, commonInfo), commonInfo))
 }
 
+func isEXEProfileTask(current *openuem_ent.Task) bool {
+	return current.Type == task.TypeExeInstall
+}
+
+func exeProfileSite(c echo.Context) int {
+	id, _ := strconv.Atoi(c.Param("site"))
+	return id
+}
+
+func exeProfileDetection(c echo.Context) (models.EXEProfileDetection, error) {
+	var timeout int
+	if raw := c.FormValue("task-timeout"); raw != "" {
+		var err error
+		timeout, err = strconv.Atoi(raw)
+		if err != nil || timeout < 0 || timeout > 86400 {
+			return models.EXEProfileDetection{}, errors.New(i18n.T(c.Request().Context(), "tasks.invalid_timeout"))
+		}
+	}
+	return models.EXEProfileDetection{Name: c.FormValue("exe-detection-name"), Version: c.FormValue("exe-detection-version"), Timeout: timeout}, nil
+}
+
+func (h *Handler) updateEXEProfileTask(c echo.Context, current *openuem_ent.Task, commonInfo *partials.CommonInfo) error {
+	if c.FormValue("selected-task-type") != current.Type.String() {
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "tasks.new.wrong_type"), true))
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
+	detection, err := exeProfileDetection(c)
+	if err == nil {
+		err = h.Model.UpdateEXEProfileTask(c.Request().Context(), tenantID, current.ID, c.FormValue("task-description"), detection.WithSite(exeProfileSite(c)))
+	}
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(fmt.Sprintf("%s (%v)", i18n.T(c.Request().Context(), "tasks.edit.could_not_save"), err), true))
+	}
+	return h.EditProfile(c, "GET", strconv.Itoa(current.Edges.Profile.ID), i18n.T(c.Request().Context(), "tasks.edit.saved"))
+}
+
 func (h *Handler) CloneTask(c echo.Context) error {
 	var err error
 
@@ -170,6 +224,16 @@ func (h *Handler) CloneTask(c echo.Context) error {
 
 	if task.Edges.Profile == nil {
 		return RenderError(c, partials.ErrorMessage(fmt.Sprintf("%s : %v", i18n.T(c.Request().Context(), "tasks.edit.no_profile"), err), true))
+	}
+
+	if isEXEProfileTask(task) {
+		tenantID, err := packageTenantID(commonInfo)
+		if err != nil {
+			return err
+		}
+		if _, err := h.Model.GetEXEProfileTask(c.Request().Context(), tenantID, exeProfileSite(c), taskID); err != nil {
+			return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "profiles.edit.retrieve_err"), true))
+		}
 	}
 
 	// TODO-Steve we must filter which profiles are available for a role

@@ -2,6 +2,8 @@ package models
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -126,6 +128,14 @@ func certificateAgentHostnames(description string) []string {
 }
 
 func (m *Model) AgentCanDownloadSelfServicePackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID) bool {
+	return m.agentCanDownloadPackage(ctx, agentID, tenantID, packageID, false, false)
+}
+
+func (m *Model) AgentCanDownloadUploadedEXE(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID, global bool) bool {
+	return m.agentCanDownloadPackage(ctx, agentID, tenantID, packageID, true, global)
+}
+
+func (m *Model) agentCanDownloadPackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID, uploadedEXE, global bool) bool {
 	endpoint, err := m.Client.Agent.Query().Where(agent.ID(agentID), agent.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID)))).WithSite().WithTags().Only(ctx)
 	if err != nil || len(endpoint.Edges.Site) != 1 {
 		return false
@@ -134,7 +144,20 @@ func (m *Model) AgentCanDownloadSelfServicePackage(ctx context.Context, agentID 
 	for _, endpointTag := range endpoint.Edges.Tags {
 		tagIDs = append(tagIDs, endpointTag.ID)
 	}
-	applicable := profile.And(profileTenantPredicate(tenantID), profile.Disabled(false), profile.HasTasksWith(task.HasSelfServicePackageWith(selfservicepackage.ID(packageID))))
+	scope := profileTenantPredicate(tenantID)
+	linked := task.HasSelfServicePackageWith(selfservicepackage.ID(packageID))
+	if uploadedEXE {
+		if global {
+			scope = profileTenantPredicate(-1)
+		} else {
+			scope = profile.Or(
+				profile.And(profile.Not(profile.HasSite()), profile.HasTenantWith(tenant.ID(tenantID))),
+				profile.HasSiteWith(site.ID(endpoint.Edges.Site[0].ID)),
+			)
+		}
+		linked = task.And(linked, task.TypeEQ(task.TypeExeInstall), task.Disabled(false))
+	}
+	applicable := profile.And(scope, profile.Disabled(false), profile.HasTasksWith(linked))
 	if len(tagIDs) > 0 {
 		applicable = profile.And(applicable, profile.Or(profile.ApplyToAll(true), profile.HasTagsWith(tag.IDIn(tagIDs...))))
 	} else {
@@ -431,7 +454,7 @@ func validPackageURL(value string) bool {
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
 }
 
-func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID, profileID int, packageID uuid.UUID) error {
+func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID, profileID int, packageID uuid.UUID, exe ...EXEProfileDetection) error {
 	tx, err := m.Client.Tx(ctx)
 	if err != nil {
 		return err
@@ -440,7 +463,15 @@ func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID,
 	if err != nil {
 		return rollback(tx, err)
 	}
-	prof, err := tx.Profile.Query().Where(profile.ID(profileID), profileTenantPredicate(tenantID), profile.Disabled(false)).Only(ctx)
+	scope := profileTenantPredicate(tenantID)
+	if pkg.PackageType == selfservicepackage.PackageTypeExe {
+		var siteID int
+		if len(exe) == 1 {
+			siteID = exe[0].siteID
+		}
+		scope = exeProfileScope(tenantID, siteID)
+	}
+	prof, err := tx.Profile.Query().Where(profile.ID(profileID), scope, profile.Disabled(false)).Only(ctx)
 	if err != nil {
 		return rollback(tx, err)
 	}
@@ -461,6 +492,20 @@ func (m *Model) AssignSelfServicePackageToProfile(ctx context.Context, tenantID,
 			return rollback(tx, ErrPackageSourceMissing)
 		}
 		create.SetType(task.TypeWingetInstall).SetPackageID(pkg.SourceURL).SetPackageName(pkg.Name).SetPackageVersion(pkg.Version).SetPackageLatest(pkg.Version == "")
+	case selfservicepackage.PackageTypeExe:
+		if len(exe) != 1 {
+			return rollback(tx, ErrPackageAssignmentUnsupported)
+		}
+		detection, err := exe[0].validated()
+		if err != nil {
+			return rollback(tx, err)
+		}
+		size, err := uploadedEXESize(pkg)
+		if err != nil {
+			return rollback(tx, err)
+		}
+		create.SetType(task.TypeExeInstall).SetExeDetectionName(detection.Name).
+			SetExeDetectionVersion(detection.Version).SetExeSize(size).SetTimeout(detection.Timeout)
 	case selfservicepackage.PackageTypeMsi:
 		msiURL := pkg.SourceURL
 		uploaded := pkg.SourceType == selfservicepackage.SourceTypeUpload
@@ -681,4 +726,95 @@ func (m *Model) DeleteSelfServicePackageForTenant(ctx context.Context, tenantID 
 		_ = os.Remove(quarantined)
 	}
 	return nil, nil
+}
+
+var ErrEXEProfileDetection = errors.New("an exact uninstall registry name and version and a valid timeout are required")
+
+type EXEProfileDetection struct {
+	Name    string
+	Version string
+	Timeout int
+	siteID  int
+}
+
+func (d EXEProfileDetection) WithSite(siteID int) EXEProfileDetection {
+	d.siteID = siteID
+	return d
+}
+
+func (d EXEProfileDetection) validated() (EXEProfileDetection, error) {
+	d.Name = strings.TrimSpace(d.Name)
+	d.Version = strings.TrimSpace(d.Version)
+	if d.Name == "" || d.Version == "" || d.Timeout < 0 || d.Timeout > 86400 {
+		return d, ErrEXEProfileDetection
+	}
+	return d, nil
+}
+
+func uploadedEXESize(pkg *ent.SelfServicePackage) (int64, error) {
+	if pkg.PackageType != selfservicepackage.PackageTypeExe || pkg.SourceType != selfservicepackage.SourceTypeUpload || !pkg.Enabled {
+		return 0, ErrPackageAssignmentUnsupported
+	}
+	hash, err := hex.DecodeString(pkg.ChecksumSha256)
+	if err != nil || len(hash) != sha256.Size || pkg.FilePath == "" {
+		return 0, ErrPackageSourceMissing
+	}
+	info, err := os.Stat(pkg.FilePath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return 0, ErrPackageSourceMissing
+	}
+	return info.Size(), nil
+}
+
+func exeProfileScope(tenantID, siteID int) predicate.Profile {
+	if tenantID == -1 {
+		return profileTenantPredicate(-1)
+	}
+	if siteID > 0 {
+		return profile.HasSiteWith(site.ID(siteID), site.HasTenantWith(tenant.ID(tenantID)))
+	}
+	return profile.Or(
+		profile.And(profile.Not(profile.HasSite()), profile.HasTenantWith(tenant.ID(tenantID))),
+		profile.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID))),
+	)
+}
+
+func (m *Model) GetEXEProfileTask(ctx context.Context, tenantID, siteID, taskID int) (*ent.Task, error) {
+	return m.Client.Task.Query().Where(task.ID(taskID), task.TypeEQ(task.TypeExeInstall),
+		task.HasProfileWith(exeProfileScope(tenantID, siteID))).WithProfile().WithSelfServicePackage().Only(ctx)
+}
+
+func (m *Model) UpdateEXEProfileTask(ctx context.Context, tenantID, taskID int, description string, detection EXEProfileDetection) error {
+	detection, err := detection.validated()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(description) == "" {
+		return errors.New("task description is required")
+	}
+	tx, err := m.Client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	scope := []predicate.Task{task.TypeEQ(task.TypeExeInstall), task.HasProfileWith(exeProfileScope(tenantID, detection.siteID))}
+	current, err := tx.Task.Query().Where(append(scope, task.ID(taskID))...).WithSelfServicePackage().Only(ctx)
+	if err != nil {
+		return rollback(tx, err)
+	}
+	if current.Edges.SelfServicePackage == nil {
+		return rollback(tx, ErrPackageSourceMissing)
+	}
+	pkg, err := m.lockPackageQuery(tx.SelfServicePackage.Query().Where(selfservicepackage.ID(current.Edges.SelfServicePackage.ID), packageTenantPredicate(tenantID))).Only(ctx)
+	if err != nil {
+		return rollback(tx, err)
+	}
+	size, err := uploadedEXESize(pkg)
+	if err != nil {
+		return rollback(tx, err)
+	}
+	if err := tx.Task.UpdateOneID(taskID).Where(scope...).SetName(description).SetExeDetectionName(detection.Name).
+		SetExeDetectionVersion(detection.Version).SetExeSize(size).SetTimeout(detection.Timeout).AddVersion(1).Exec(ctx); err != nil {
+		return rollback(tx, err)
+	}
+	return tx.Commit()
 }

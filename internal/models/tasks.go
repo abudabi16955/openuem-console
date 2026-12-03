@@ -10,6 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 	ent "github.com/open-uem/ent"
 	"github.com/open-uem/ent/profile"
+	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/ent/task"
 	"github.com/open-uem/ent/taskreport"
 	"github.com/open-uem/openuem-console/internal/views/partials"
@@ -269,7 +270,7 @@ func (m *Model) AddTaskToProfile(c echo.Context, profileID int, cfg TaskConfig) 
 func (m *Model) UpdateProfileTask(c echo.Context, taskID int, cfg TaskConfig) error {
 
 	// common query
-	query := m.Client.Task.UpdateOneID(taskID).SetName(cfg.Description).SetIgnoreErrors(cfg.IgnoreErrors).SetTimeout(cfg.Timeout)
+	query := m.Client.Task.UpdateOneID(taskID).Where(task.TypeEQ(task.Type(cfg.TaskType))).SetName(cfg.Description).SetIgnoreErrors(cfg.IgnoreErrors).SetTimeout(cfg.Timeout)
 
 	// Update version
 	query.AddVersion(1)
@@ -451,7 +452,7 @@ func (m *Model) GetTasksForProfileByPage(p partials.PaginationAndSort, profileID
 }
 
 func (m *Model) GetTasksById(taskID int) (*ent.Task, error) {
-	return m.Client.Task.Query().WithProfile().Where(task.ID(taskID)).First(context.Background())
+	return m.Client.Task.Query().WithProfile().WithSelfServicePackage().Where(task.ID(taskID)).First(context.Background())
 }
 
 func (m *Model) DeleteTask(profileID int, taskID int) error {
@@ -504,24 +505,43 @@ func (m *Model) MoveTask(taskID int, currentOrder int, newOrder int) error {
 }
 
 func (m *Model) CloneTask(taskID int, taskName string, profileID int, order int) error {
-	t, err := m.Client.Task.Get(context.Background(), taskID)
+	ctx := context.Background()
+	tx, err := m.Client.Tx(ctx)
 	if err != nil {
 		return err
 	}
-
-	query := m.Client.Task.Create()
-
-	return CloneTask(query, t, taskName, profileID, order)
+	if err := m.CloneTaskInProfileTransaction(tx, taskID, taskName, profileID, order); err != nil {
+		return rollback(tx, err)
+	}
+	return tx.Commit()
 }
 
 func (m *Model) CloneTaskInProfileTransaction(tx *ent.Tx, taskID int, taskName string, profileID int, order int) error {
-	t, err := tx.Task.Get(context.Background(), taskID)
+	ctx := context.Background()
+	t, err := tx.Task.Query().Where(task.ID(taskID)).WithProfile().WithSelfServicePackage(func(q *ent.SelfServicePackageQuery) { q.WithTenant() }).Only(ctx)
 	if err != nil {
 		return err
 	}
-
 	query := tx.Task.Create()
-
+	if t.Type == task.TypeExeInstall {
+		pkg := t.Edges.SelfServicePackage
+		if pkg == nil || pkg.PackageType != selfservicepackage.PackageTypeExe || pkg.SourceType != selfservicepackage.SourceTypeUpload || t.Edges.Profile == nil {
+			return ErrPackageAssignmentUnsupported
+		}
+		tenantID := -1
+		if pkg.Edges.Tenant != nil {
+			tenantID = pkg.Edges.Tenant.ID
+		}
+		valid, err := tx.Profile.Query().Where(profile.IDIn(t.Edges.Profile.ID, profileID), exeProfileScope(tenantID, 0)).Count(ctx)
+		if err != nil {
+			return err
+		}
+		if valid != 2 {
+			return ErrPackageAssignmentUnsupported
+		}
+		query.SetSelfServicePackageID(pkg.ID).SetExeDetectionName(t.ExeDetectionName).
+			SetExeDetectionVersion(t.ExeDetectionVersion).SetExeSize(t.ExeSize).SetTimeout(t.Timeout)
+	}
 	return CloneTask(query, t, taskName, profileID, order)
 }
 
