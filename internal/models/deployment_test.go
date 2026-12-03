@@ -171,8 +171,9 @@ func (suite *DeploymentTestSuite) TestSaveDeployInfo() {
 	suite.p.PageSize = 10
 	items, err = suite.model.GetDeploymentsForAgent("agent1", suite.p, suite.commonInfo)
 	assert.NoError(suite.T(), err, "should get deployments for agent")
-	assert.Equal(suite.T(), "deployment3", items[3].Name, "install time should be zero")
-	assert.Equal(suite.T(), true, items[3].Installed.IsZero(), "install time should be zero")
+	assert.Equal(suite.T(), "deployment3", items[3].Name, "the deployment row must stay until the agent confirms removal")
+	assert.Equal(suite.T(), false, items[3].Installed.IsZero(), "requesting an uninstall must not clear the install time")
+	assert.Equal(suite.T(), false, items[3].Failed, "a pending uninstall must not be marked as failed")
 }
 
 func TestDeploymentTestSuite(t *testing.T) {
