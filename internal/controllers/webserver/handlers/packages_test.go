@@ -1318,3 +1318,92 @@ func (f *downloadMatrixFixture) agentID(t *testing.T) string {
 	t.Helper()
 	return f.model.Client.Agent.Query().OnlyX(t.Context()).ID
 }
+
+// TestPackages_RenderModalErrorVisible verifies that validation errors are
+// returned with a marker header so the HTMX modal stays open and the alert is
+// visible, instead of silently closing on a 200 response.
+func TestPackages_RenderModalErrorVisible(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/software/packages", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	h := &Handler{}
+	err := h.renderPackageModalError(c, "#new-package-error", "Package name is required")
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"))
+	assert.Equal(t, "#new-package-error", rec.Header().Get("HX-Retarget"))
+	assert.Equal(t, "innerHTML", rec.Header().Get("HX-Reswap"))
+	assert.Contains(t, rec.Body.String(), "Package name is required")
+}
+
+// TestPackages_TenantScopedSessionDownload verifies that a console session is
+// scoped to the tenant in the URL/query (F-06): a tenant-B admin can download a
+// tenant-B package, while the same package stays 404 when asked for as tenant A.
+func TestPackages_TenantScopedSessionDownload(t *testing.T) {
+	e := echo.New()
+	client := enttest.Open(t, "sqlite3", "file:ent?mode=memory&_fk=1")
+	defer client.Close()
+
+	model := &models.Model{Client: client}
+
+	tenantA := client.Tenant.Create().SetDescription("Tenant A").SetIsDefault(true).SaveX(t.Context())
+	tenantB := client.Tenant.Create().SetDescription("Tenant B").SetIsDefault(false).SaveX(t.Context())
+
+	tmpDir := t.TempDir()
+	fileA := filepath.Join(tmpDir, "pkgA.msi")
+	require.NoError(t, os.WriteFile(fileA, []byte("package-a-content"), 0644))
+	fileB := filepath.Join(tmpDir, "pkgB.msi")
+	require.NoError(t, os.WriteFile(fileB, []byte("package-b-content"), 0644))
+
+	_, err := model.CreateSelfServicePackageForTenant(
+		t.Context(), tenantA.ID, "Package A", "", "General", "1.0.0",
+		selfservicepackage.PackageTypeMsi, selfservicepackage.SourceTypeUpload, "",
+		fileA, "hashA", selfservicepackage.ExecutionContextSystem, "", "", true,
+	)
+	require.NoError(t, err)
+
+	pkgB, err := model.CreateSelfServicePackageForTenant(
+		t.Context(), tenantB.ID, "Package B", "", "General", "1.0.0",
+		selfservicepackage.PackageTypeMsi, selfservicepackage.SourceTypeUpload, "",
+		fileB, "hashB", selfservicepackage.ExecutionContextSystem, "", "", true,
+	)
+	require.NoError(t, err)
+
+	download := func(t *testing.T, rawQuery string) (*httptest.ResponseRecorder, error) {
+		t.Helper()
+		h := &Handler{Model: model}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/packages/download/"+pkgB.ID.String()+rawQuery, nil)
+		req = withPackageSession(t, h, model, req)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetParamNames("id")
+		c.SetParamValues(pkgB.ID.String())
+		return rec, h.DownloadPackage(c)
+	}
+
+	t.Run("tenant B session downloads its own package", func(t *testing.T) {
+		rec, err := download(t, "?tenant="+strconv.Itoa(tenantB.ID))
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, []byte("package-b-content"), rec.Body.Bytes())
+	})
+
+	t.Run("tenant A session cannot download tenant B package", func(t *testing.T) {
+		_, err := download(t, "?tenant="+strconv.Itoa(tenantA.ID))
+		require.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusNotFound, he.Code)
+	})
+
+	t.Run("no tenant query keeps default-tenant scope", func(t *testing.T) {
+		_, err := download(t, "")
+		require.Error(t, err)
+		he, ok := err.(*echo.HTTPError)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusNotFound, he.Code)
+	})
+}
