@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/invopop/ctxi18n/i18n"
 	"github.com/labstack/echo/v4"
+	"github.com/open-uem/ent"
 	"github.com/open-uem/ent/selfservicepackage"
 	"github.com/open-uem/openuem-console/internal/icons"
 	"github.com/open-uem/openuem-console/internal/models"
@@ -613,10 +614,20 @@ func (h *Handler) AssignPackage(c echo.Context) error {
 	if err != nil {
 		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_profile_id", i18n.Default("Invalid profile ID")), false))
 	}
-	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID); err != nil {
+	var detection []models.EXEProfileDetection
+	if c.FormValue("exe-detection-name") != "" || c.FormValue("exe-detection-version") != "" {
+		fields, err := exeProfileDetection(c)
+		if err != nil {
+			return h.renderPackageModalError(c, fmt.Sprintf("#assign-package-error-%s", packageID), err.Error())
+		}
+		detection = append(detection, fields.WithSite(exeProfileSite(c)))
+	}
+	if err := h.Model.AssignSelfServicePackageToProfile(c.Request().Context(), tenantID, profileID, packageID, detection...); err != nil {
 		message := i18n.T(c.Request().Context(), "packages.assign_failed", i18n.Default("Could not assign package to profile"))
 		if errors.Is(err, models.ErrPackageAssignmentUnsupported) {
 			message = i18n.T(c.Request().Context(), "packages.assign_unsupported", i18n.Default("This package type cannot be assigned to a profile"))
+		} else if errors.Is(err, models.ErrEXEProfileDetection) {
+			message = i18n.T(c.Request().Context(), "packages.exe_detection_required", i18n.Default("Enter the exact uninstall registry display name and version and a valid timeout"))
 		} else if errors.Is(err, models.ErrPackageAlreadyAssigned) {
 			message = i18n.T(c.Request().Context(), "packages.already_assigned", i18n.Default("This package is already assigned to the selected profile"))
 		} else if errors.Is(err, models.ErrPackageSourceMissing) {
@@ -642,20 +653,42 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid package ID")
 	}
 
-	// All paths now use tenant-scoped queries to prevent cross-tenant access
-	pkg, err := h.Model.GetSelfServicePackageForTenant(c.Request().Context(), identity.TenantID, pkgID)
+	ctx := c.Request().Context()
+
+	// 1. Tenant-scoped lookup: a missing or foreign-tenant package is a 404.
+	pkg, err := h.Model.GetSelfServicePackageForTenant(ctx, identity.TenantID, pkgID)
+	global := false
+	if ent.IsNotFound(err) && !identity.Session {
+		// Agents may also fetch global (tenant-less) uploaded EXE installers.
+		candidate, globalErr := h.Model.GetSelfServicePackageForTenant(ctx, -1, pkgID)
+		if globalErr == nil && candidate.PackageType == selfservicepackage.PackageTypeExe && candidate.SourceType == selfservicepackage.SourceTypeUpload {
+			pkg, err, global = candidate, nil, true
+		}
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 	}
 
-	// Fail-closed: disabled packages are not downloadable, even if they exist
+	// 2. Fail-closed: disabled packages are not downloadable for any package
+	// type, and are reported exactly like a missing package.
 	if !pkg.Enabled {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 	}
 
-	// For agents, also verify the package is assigned to this agent
+	// 3. Agents must be allowed to download the package through a profile.
 	if !identity.Session {
-		if !h.Model.AgentCanDownloadSelfServicePackage(c.Request().Context(), identity.AgentID, identity.TenantID, pkgID) {
+		if pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload {
+			scopeTenantID := identity.TenantID
+			if global {
+				scopeTenantID = -1
+			}
+			if !h.Model.UploadedEXEHasProfileAssignment(ctx, scopeTenantID, pkgID) {
+				return echo.NewHTTPError(http.StatusNotFound, "Package not found")
+			}
+			if !h.Model.AgentCanDownloadUploadedEXE(ctx, identity.AgentID, identity.TenantID, pkgID, global) {
+				return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
+			}
+		} else if !h.Model.AgentCanDownloadSelfServicePackage(ctx, identity.AgentID, identity.TenantID, pkgID) {
 			return echo.NewHTTPError(http.StatusForbidden, "Package is not assigned to this agent")
 		}
 	}

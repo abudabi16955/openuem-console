@@ -2036,6 +2036,10 @@ func (h *Handler) RunTask(c echo.Context) error {
 		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "tasks.edit.no_profile", err), true))
 	}
 
+	if t.Type == task.TypeExeInstall {
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "tasks.exe_run_profile", i18n.Default("Run the profile to apply its uploaded EXE task.")), true))
+	}
+
 	if t.AgentType == task.AgentTypeLinux || t.AgentType == task.AgentTypeMacos {
 		// prepare playbook
 		pb, err := h.CreateAnsiblePlaybook(t)

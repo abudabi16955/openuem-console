@@ -258,14 +258,16 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 														<uk-icon hx-history="false" icon="trash-2" custom-class="h-3.5 w-3.5 text-white" uk-cloak></uk-icon>
 													</button>
 												</div>
-												@EditPackageModal(pkg, commonInfo)
-								@AssignPackageModal(pkg, profiles, commonInfo)
-								@DeletePackageModal(pkg, linkedProfiles[pkg.ID], commonInfo)
 											</td>
 										</tr>
 									}
 								</tbody>
 							</table>
+							for _, pkg := range pkgs {
+								@EditPackageModal(pkg, commonInfo)
+								@AssignPackageModal(pkg, profiles, commonInfo)
+								@DeletePackageModal(pkg, linkedProfiles[pkg.ID], commonInfo)
+							}
 							@partials.Pagination(c, p, "get", "#main", "outerHTML", string(templ.URL(partials.GetNavigationUrl(commonInfo, "/software/packages"))), itemsPerPage)
 						} else {
 							<div class="p-8 text-center text-muted-foreground">
@@ -371,7 +373,7 @@ templ PackageModalError(message string) {
 }
 
 templ NewPackageModal(commonInfo *partials.CommonInfo) {
-	<div id="new-package-modal" uk-modal>
+	<div id="new-package-modal" class="uk-modal" uk-modal>
 		<div class="uk-modal-dialog uk-margin-auto-vertical w-2/3">
 			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
 			<form
@@ -536,7 +538,7 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 		saveBtnID := fmt.Sprintf("edit-package-save-btn-%s", pkg.ID.String())
 		spinnerID := fmt.Sprintf("edit-package-spinner-%s", pkg.ID.String())
 	}}
-	<div id={ modalID } uk-modal>
+	<div id={ modalID } class="uk-modal" uk-modal>
 		<div class="uk-modal-dialog uk-margin-auto-vertical w-2/3">
 			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
 			<form
@@ -700,7 +702,7 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 
 templ AssignPackageModal(pkg *ent.SelfServicePackage, profiles []*ent.Profile, commonInfo *partials.CommonInfo) {
 	{{ errorID := fmt.Sprintf("assign-package-error-%s", pkg.ID.String()) }}
-	<div id={ fmt.Sprintf("assign-package-modal-%s", pkg.ID.String()) } uk-modal>
+	<div id={ fmt.Sprintf("assign-package-modal-%s", pkg.ID.String()) } class="uk-modal" uk-modal>
 		<div class="uk-modal-dialog uk-margin-auto-vertical">
 			<form hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/software/packages/%s/assign", pkg.ID.String())))) } hx-target={ fmt.Sprintf("#%s", errorID) } hx-swap="innerHTML">
 				<div class="uk-modal-header"><h3 class="uk-modal-title">{ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) }</h3></div>
@@ -712,11 +714,18 @@ templ AssignPackageModal(pkg *ent.SelfServicePackage, profiles []*ent.Profile, c
 							<option value={ strconv.Itoa(profile.ID) }>{ profile.Name }</option>
 						}
 					</select>
+					if pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload {
+						@partials.EXERegistryFields("", "", "-"+pkg.ID.String())
+						<div class="mt-2">
+							<label for={ "exe-timeout-" + pkg.ID.String() } class="uk-form-label">{ i18n.T(ctx, "tasks.timeout") }</label>
+							<input id={ "exe-timeout-" + pkg.ID.String() } name="task-timeout" type="number" min="0" max="86400" class="uk-input" placeholder={ i18n.T(ctx, "tasks.timeout_help") }/>
+						</div>
+					}
 					if len(profiles) == 0 {
 						<p class="text-sm text-muted-foreground mt-2">{ i18n.T(ctx, "packages.no_active_profiles", i18n.Default("No active profiles are available")) }</p>
 					}
 				</div>
-				<div class="uk-modal-footer text-right"><button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel") }</button><button class="uk-button uk-button-primary" type="submit" disabled?={ len(profiles) == 0 }>{ i18n.T(ctx, "packages.assign_action", i18n.Default("Assign")) }</button></div>
+				<div class="uk-modal-footer text-right"><button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel") }</button><button class="uk-button uk-button-primary" type="submit" disabled?={ len(profiles) == 0 || (pkg.PackageType == selfservicepackage.PackageTypeExe && (!pkg.Enabled || pkg.SourceType != selfservicepackage.SourceTypeUpload)) }>{ i18n.T(ctx, "packages.assign_action", i18n.Default("Assign")) }</button></div>
 			</form>
 		</div>
 	</div>
@@ -727,7 +736,7 @@ templ DeletePackageModal(pkg *ent.SelfServicePackage, linkedProfiles []*ent.Prof
 		modalID := fmt.Sprintf("delete-package-modal-%s", pkg.ID.String())
 		errorID := fmt.Sprintf("delete-package-error-%s", pkg.ID.String())
 	}}
-	<div id={ modalID } uk-modal>
+	<div id={ modalID } class="uk-modal" uk-modal>
 		<div class="uk-modal-dialog uk-margin-auto-vertical">
 			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
 			<form
