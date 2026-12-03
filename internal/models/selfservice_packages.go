@@ -135,6 +135,18 @@ func (m *Model) AgentCanDownloadUploadedEXE(ctx context.Context, agentID string,
 	return m.agentCanDownloadPackage(ctx, agentID, tenantID, packageID, true, global)
 }
 
+// UploadedEXEHasProfileAssignment reports whether an uploaded EXE package is
+// linked to an exe_install task of any profile in the tenant scope (-1 means
+// global profiles). It ignores disabled flags and the agent, so callers can
+// tell "not assigned anywhere" apart from "not applicable to this agent".
+func (m *Model) UploadedEXEHasProfileAssignment(ctx context.Context, tenantID int, packageID uuid.UUID) bool {
+	exists, err := m.Client.Profile.Query().Where(
+		profileTenantPredicate(tenantID),
+		profile.HasTasksWith(task.HasSelfServicePackageWith(selfservicepackage.ID(packageID)), task.TypeEQ(task.TypeExeInstall)),
+	).Exist(ctx)
+	return err == nil && exists
+}
+
 func (m *Model) agentCanDownloadPackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID, uploadedEXE, global bool) bool {
 	endpoint, err := m.Client.Agent.Query().Where(agent.ID(agentID), agent.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID)))).WithSite().WithTags().Only(ctx)
 	if err != nil || len(endpoint.Edges.Site) != 1 {
