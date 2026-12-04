@@ -43,7 +43,7 @@ func TestPackagesTableModalsOutsideTableAfterFilter(t *testing.T) {
 
 	pagination := partials.NewPaginationAndSort(10)
 	var rendered bytes.Buffer
-	require.NoError(t, Packages(echoContext, pagination, filters.SelfServicePackageFilter{Type: "msi"}, []*ent.SelfServicePackage{pkg}, nil, map[uuid.UUID][]*ent.Profile{}, 10, &partials.CommonInfo{}).Render(ctx, &rendered))
+	require.NoError(t, Packages(echoContext, pagination, filters.SelfServicePackageFilter{Type: "msi"}, []*ent.SelfServicePackage{pkg}, nil, map[uuid.UUID][]*ent.Profile{}, CatalogData{}, 10, &partials.CommonInfo{}).Render(ctx, &rendered))
 	html := rendered.String()
 
 	tbodyStart := strings.Index(html, "<tbody>")

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"time"
@@ -62,6 +63,13 @@ func (w *Worker) StartDBConnectJob() error {
 		// Nickname uses the hostname as the default value
 		if err := w.Model.SetDefaultNickname(); err != nil {
 			log.Println("[WARN]: could not default nickname to default site")
+		}
+
+		// Software Catalog: packages enabled before the audience decision stay visible to the whole tenant
+		if n, err := w.Model.BackfillSelfServiceAll(context.Background(), models.SelfServiceAllBackfillCutoff); err != nil {
+			log.Printf("[WARN]: could not backfill self-service audience: %v", err)
+		} else if n > 0 {
+			log.Printf("[INFO]: %d self-service packages kept visible to their whole tenant", n)
 		}
 
 		// Create argon2 default password for openuem admin if not exist
@@ -153,6 +161,20 @@ func (w *Worker) StartDBConnectJob() error {
 				// Nickname uses the hostname as the default value
 				if err := w.Model.SetDefaultNickname(); err != nil {
 					log.Println("[WARN]: could not default nickname to default site")
+				}
+
+				// Software Catalog: packages enabled before the audience decision stay visible to the whole tenant
+				if n, err := w.Model.BackfillSelfServiceAll(context.Background(), models.SelfServiceAllBackfillCutoff); err != nil {
+					log.Printf("[WARN]: could not backfill self-service audience: %v", err)
+				} else if n > 0 {
+					log.Printf("[INFO]: %d self-service packages kept visible to their whole tenant", n)
+				}
+
+				// Software Catalog: packages enabled before the audience decision stay visible to the whole tenant
+				if n, err := w.Model.BackfillSelfServiceAll(context.Background(), models.SelfServiceAllBackfillCutoff); err != nil {
+					log.Printf("[WARN]: could not backfill self-service audience: %v", err)
+				} else if n > 0 {
+					log.Printf("[INFO]: %d self-service packages kept visible to their whole tenant", n)
 				}
 
 				// Create argon2 default password for openuem admin if not exist

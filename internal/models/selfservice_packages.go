@@ -127,6 +127,9 @@ func certificateAgentHostnames(description string) []string {
 	return candidates
 }
 
+// AgentCanDownloadSelfServicePackage is the profile channel only: the package must be
+// linked to a task of an applicable profile. The portal channel (audience) is checked
+// separately by AgentCanAccessPortalPackage; both are independent.
 func (m *Model) AgentCanDownloadSelfServicePackage(ctx context.Context, agentID string, tenantID int, packageID uuid.UUID) bool {
 	return m.agentCanDownloadPackage(ctx, agentID, tenantID, packageID, false, false)
 }
@@ -374,13 +377,20 @@ func (m *Model) CountSelfServicePackages(ctx context.Context, f filters.SelfServ
 }
 
 // CreateSelfServicePackageForTenant creates a package owned by the authorized scope.
-// tenantID -1 denotes the global scope.
-func (m *Model) CreateSelfServicePackageForTenant(ctx context.Context, tenantID int, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool) (*ent.SelfServicePackage, error) {
+// tenantID -1 denotes the global scope. An optional audience sets the portal
+// recipients; without one the package is visible to nobody until a decision is made.
+func (m *Model) CreateSelfServicePackageForTenant(ctx context.Context, tenantID int, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool, audience ...PackageAudience) (*ent.SelfServicePackage, error) {
 	create := m.Client.SelfServicePackage.Create().SetName(name).SetPackageType(pkgType).SetSourceType(sourceType).SetExecutionContext(execContext).SetEnabled(enabled).
 		SetDescription(description).SetCategory(category).SetVersion(version).SetSourceURL(sourceURL).SetFilePath(filePath).
 		SetChecksumSha256(checksum).SetSilentArgs(silentArgs).SetIcon(icon)
 	if tenantID != -1 {
 		create.SetTenantID(tenantID)
+	}
+	if len(audience) == 1 {
+		if err := m.ValidatePackageRecipients(ctx, tenantID, audience[0].RecipientIDs); err != nil {
+			return nil, err
+		}
+		create.SetSelfServiceAll(audience[0].All).AddRecipientIDs(audience[0].RecipientIDs...)
 	}
 	return create.Save(ctx)
 }
@@ -389,14 +399,23 @@ func (m *Model) GetSelfServicePackageForTenant(ctx context.Context, tenantID int
 	return m.Client.SelfServicePackage.Query().Where(selfservicepackage.ID(id), packageTenantPredicate(tenantID)).Only(ctx)
 }
 
-func (m *Model) UpdateSelfServicePackageForTenant(ctx context.Context, tenantID int, id uuid.UUID, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool) (*ent.SelfServicePackage, error) {
+// UpdateSelfServicePackageForTenant updates a package of the authorized scope. An optional
+// audience replaces the portal recipients; without one the audience is left untouched.
+func (m *Model) UpdateSelfServicePackageForTenant(ctx context.Context, tenantID int, id uuid.UUID, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool, audience ...PackageAudience) (*ent.SelfServicePackage, error) {
 	pkg, err := m.GetSelfServicePackageForTenant(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
 	}
-	return pkg.Update().SetName(name).SetDescription(description).SetCategory(category).SetVersion(version).SetPackageType(pkgType).
+	update := pkg.Update().SetName(name).SetDescription(description).SetCategory(category).SetVersion(version).SetPackageType(pkgType).
 		SetSourceType(sourceType).SetSourceURL(sourceURL).SetFilePath(filePath).SetChecksumSha256(checksum).
-		SetExecutionContext(execContext).SetSilentArgs(silentArgs).SetIcon(icon).SetEnabled(enabled).Save(ctx)
+		SetExecutionContext(execContext).SetSilentArgs(silentArgs).SetIcon(icon).SetEnabled(enabled)
+	if len(audience) == 1 {
+		if err := m.ValidatePackageRecipients(ctx, tenantID, audience[0].RecipientIDs); err != nil {
+			return nil, err
+		}
+		applyAudience(update, audience[0])
+	}
+	return update.Save(ctx)
 }
 
 func (m *Model) GetSelfServicePackagesForTenant(ctx context.Context, tenantID int) ([]*ent.SelfServicePackage, error) {
@@ -410,7 +429,9 @@ func (m *Model) CountSelfServicePackagesForTenant(ctx context.Context, tenantID 
 }
 
 func (m *Model) GetSelfServicePackagesByPageForTenant(ctx context.Context, tenantID int, p partials.PaginationAndSort, f filters.SelfServicePackageFilter) ([]*ent.SelfServicePackage, error) {
-	query := m.Client.SelfServicePackage.Query().Where(packageTenantPredicate(tenantID))
+	query := m.Client.SelfServicePackage.Query().Where(packageTenantPredicate(tenantID)).WithRecipients(func(q *ent.AgentQuery) {
+		q.Order(ent.Asc(agent.FieldNickname), ent.Asc(agent.FieldHostname))
+	})
 	applySelfServicePackageFilter(query, f)
 	if p.PageSize > 0 {
 		query.Limit(p.PageSize).Offset((p.CurrentPage - 1) * p.PageSize)

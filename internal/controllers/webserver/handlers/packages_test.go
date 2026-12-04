@@ -462,13 +462,14 @@ func TestPackages_SaveUploadAndValidation(t *testing.T) {
 
 	t.Run("valid https package creation", func(t *testing.T) {
 		form := url.Values{
-			"name":              {"Google Chrome"},
-			"package_type":      {"msi"},
-			"source_type":       {"https"},
-			"source_url":        {"https://example.com/app.msi"},
-			"execution_context": {"system"},
-			"enabled":           {"true"},
-			"icon":              {"chrome"},
+			"name":               {"Google Chrome"},
+			"package_type":       {"msi"},
+			"source_type":        {"https"},
+			"source_url":         {"https://example.com/app.msi"},
+			"execution_context":  {"system"},
+			"enabled":            {"true"},
+			"icon":               {"chrome"},
+			"self_service_scope": {"all"},
 		}
 		req := httptest.NewRequest(http.MethodPost, "/packages/new", strings.NewReader(form.Encode())).WithContext(initLocalesForTest(t))
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
@@ -494,12 +495,13 @@ func TestPackages_SaveUploadAndValidation(t *testing.T) {
 		pkg := all[0]
 
 		form := url.Values{
-			"name":              {"Google Chrome Updated"},
-			"package_type":      {"msi"},
-			"source_type":       {"https"},
-			"source_url":        {"https://example.com/app.msi"},
-			"execution_context": {"system"},
-			"enabled":           {"true"},
+			"name":               {"Google Chrome Updated"},
+			"package_type":       {"msi"},
+			"source_type":        {"https"},
+			"source_url":         {"https://example.com/app.msi"},
+			"execution_context":  {"system"},
+			"enabled":            {"true"},
+			"self_service_scope": {"all"},
 		}
 		req := httptest.NewRequest(http.MethodPost, "/packages/edit/"+pkg.ID.String(), strings.NewReader(form.Encode())).WithContext(initLocalesForTest(t))
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)

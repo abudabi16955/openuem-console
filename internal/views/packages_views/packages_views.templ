@@ -24,6 +24,67 @@ var standardIcons = []string{
 	"power", "download", "link", "key", "bell", "wifi", "printer",
 }
 
+// CatalogData is the context the Software Catalog needs besides the packages:
+// the agents that can be selected as recipients and which uploaded files still exist.
+type CatalogData struct {
+	Agents        []*ent.Agent
+	FileAvailable map[uuid.UUID]bool
+}
+
+// packageAudienceScope is the self-service decision shown by the forms:
+// "all", "selected" or "none" (nobody sees it in the portal).
+func packageAudienceScope(pkg *ent.SelfServicePackage) string {
+	switch {
+	case pkg == nil:
+		return ""
+	case pkg.SelfServiceAll:
+		return "all"
+	case len(pkg.Edges.Recipients) > 0:
+		return "selected"
+	default:
+		return "none"
+	}
+}
+
+func packageRecipientSet(pkg *ent.SelfServicePackage) map[string]bool {
+	set := map[string]bool{}
+	if pkg == nil {
+		return set
+	}
+	for _, recipient := range pkg.Edges.Recipients {
+		set[recipient.ID] = true
+	}
+	return set
+}
+
+func catalogAgentLabel(a *ent.Agent) string {
+	if a.Nickname != "" && a.Nickname != a.Hostname {
+		return a.Nickname + " (" + a.Hostname + ")"
+	}
+	return a.Hostname
+}
+
+func catalogRecipientNames(pkg *ent.SelfServicePackage) string {
+	names := make([]string, 0, len(pkg.Edges.Recipients))
+	for _, recipient := range pkg.Edges.Recipients {
+		names = append(names, catalogAgentLabel(recipient))
+	}
+	return strings.Join(names, ", ")
+}
+
+func linkedProfileNames(profiles []*ent.Profile) string {
+	names := make([]string, 0, len(profiles))
+	for _, profile := range profiles {
+		names = append(names, profile.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// packageAssignable reports whether the package type can be delivered by a profile.
+func packageAssignable(pkg *ent.SelfServicePackage) bool {
+	return pkg.PackageType != selfservicepackage.PackageTypeZip
+}
+
 func getPackagePlatform(pkg *ent.SelfServicePackage) string {
 	if pkg.PackageType == selfservicepackage.PackageTypeMsi ||
 		pkg.PackageType == selfservicepackage.PackageTypeExe ||
@@ -41,7 +102,7 @@ func getPackagePlatform(pkg *ent.SelfServicePackage) string {
 	return "Windows"
 }
 
-templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServicePackageFilter, pkgs []*ent.SelfServicePackage, profiles []*ent.Profile, linkedProfiles map[uuid.UUID][]*ent.Profile, itemsPerPage int, commonInfo *partials.CommonInfo) {
+templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServicePackageFilter, pkgs []*ent.SelfServicePackage, profiles []*ent.Profile, linkedProfiles map[uuid.UUID][]*ent.Profile, catalog CatalogData, itemsPerPage int, commonInfo *partials.CommonInfo) {
 	@partials.Header(c, []partials.Breadcrumb{{Title: i18n.T(ctx, "Software", i18n.Default("Software")), Url: string(templ.URL(partials.GetNavigationUrl(commonInfo, "/software")))}, {Title: i18n.T(ctx, "software.tabs.packages", i18n.Default("Packages")), Url: string(templ.URL(partials.GetNavigationUrl(commonInfo, "/software/packages")))}}, commonInfo)
 	<main class="grid flex-1 items-start gap-4 p-4 sm:px-6 sm:py-0 md:gap-8">
 		<div id="error" class="hidden"></div>
@@ -51,9 +112,9 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 				@software_views.SoftwareNavbar("packages", commonInfo)
 				<div class="flex justify-between items-center mt-4">
 							<div class="flex flex-col">
-								<h3 class="uk-card-title">{ i18n.T(ctx, "packages.title", i18n.Default("Self-Service Packages")) }</h3>
+								<h3 class="uk-card-title">{ i18n.T(ctx, "packages.title", i18n.Default("Software Catalog")) }</h3>
 								<p class="uk-margin-small-top uk-text-small text-muted-foreground">
-									{ i18n.T(ctx, "packages.description", i18n.Default("Manage software packages available for user self-service installation")) }
+									{ i18n.T(ctx, "packages.description", i18n.Default("Manage the software offered in the self-service portal and assigned to profiles")) }
 								</p>
 							</div>
 							<div>
@@ -140,6 +201,8 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 										<th class="w-28">{ i18n.T(ctx, "packages.source_type", i18n.Default("Source")) }</th>
 										<th class="w-28">{ i18n.T(ctx, "packages.execution_context", i18n.Default("Context")) }</th>
 										<th class="w-28">{ i18n.T(ctx, "packages.status", i18n.Default("Status")) }</th>
+										<th class="w-28">{ i18n.T(ctx, "packages.self_service", i18n.Default("Self-service")) }</th>
+										<th class="w-28">{ i18n.T(ctx, "packages.profiles", i18n.Default("Profile")) }</th>
 										<th class="w-40 text-right">{ i18n.T(ctx, "Actions", i18n.Default("Actions")) }</th>
 									</tr>
 								</thead>
@@ -226,12 +289,47 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 													</span>
 												}
 											</td>
-											<td class="w-40 !align-middle text-right">
-												<div class="flex items-center justify-end gap-2">
-									<button type="button" title={ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) } class="uk-button uk-button-small uk-button-default" uk-toggle={ fmt.Sprintf("target: #assign-package-modal-%s", pkg.ID.String()) }>
-										<uk-icon icon="list-plus" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
-									</button>
-													if pkg.SourceType == selfservicepackage.SourceTypeUpload && pkg.FilePath != "" {
+												<td class="w-28 !align-middle text-xs">
+													switch packageAudienceScope(pkg) {
+														case "all":
+															<span class="uk-badge uk-badge-primary text-xs">{ i18n.T(ctx, "packages.self_service_all", i18n.Default("All")) }</span>
+														case "selected":
+															<span class="uk-badge uk-badge-primary text-xs" title={ catalogRecipientNames(pkg) }>{ i18n.T(ctx, "packages.self_service_agents_count", i18n.Default("%{count} agents"), i18n.M{"count": len(pkg.Edges.Recipients)}) }</span>
+														default:
+															<span class="text-muted-foreground">{ i18n.T(ctx, "packages.self_service_none", i18n.Default("No")) }</span>
+													}
+												</td>
+												<td class="w-28 !align-middle text-xs">
+													if len(linkedProfiles[pkg.ID]) > 0 {
+														<span class="uk-badge uk-badge-secondary text-xs" title={ linkedProfileNames(linkedProfiles[pkg.ID]) }>{ strconv.Itoa(len(linkedProfiles[pkg.ID])) }</span>
+													} else {
+														<span class="text-muted-foreground">—</span>
+													}
+												</td>
+												<td class="w-40 !align-middle text-right">
+													<div class="flex flex-wrap items-center justify-end gap-2">
+														if packageAudienceScope(pkg) == "none" {
+															<button type="button" title={ i18n.T(ctx, "packages.self_service_add", i18n.Default("Add to self-service")) } class="uk-button uk-button-small uk-button-default" uk-toggle={ fmt.Sprintf("target: #audience-modal-%s", pkg.ID.String()) }>
+																<uk-icon icon="store" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
+															</button>
+														} else {
+															<button type="button" title={ i18n.T(ctx, "packages.self_service_edit", i18n.Default("Change self-service audience")) } class="uk-button uk-button-small uk-button-default" uk-toggle={ fmt.Sprintf("target: #audience-modal-%s", pkg.ID.String()) }>
+																<uk-icon icon="users" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
+															</button>
+															<button type="button" title={ i18n.T(ctx, "packages.self_service_remove", i18n.Default("Remove from self-service")) } class="uk-button uk-button-small uk-button-default" uk-toggle={ fmt.Sprintf("target: #audience-remove-modal-%s", pkg.ID.String()) }>
+																<uk-icon icon="store" custom-class="h-3.5 w-3.5 text-red-600" uk-cloak></uk-icon>
+															</button>
+														}
+														if packageAssignable(pkg) {
+															<button type="button" title={ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) } class="uk-button uk-button-small uk-button-default" uk-toggle={ fmt.Sprintf("target: #assign-package-modal-%s", pkg.ID.String()) }>
+																<uk-icon icon="list-plus" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
+															</button>
+														} else {
+															<button type="button" disabled title={ i18n.T(ctx, "packages.assign_zip_disabled", i18n.Default("ZIP/script packages cannot be assigned to a profile")) } class="uk-button uk-button-small uk-button-default opacity-50 cursor-not-allowed">
+																<uk-icon icon="list-plus" custom-class="h-3.5 w-3.5" uk-cloak></uk-icon>
+															</button>
+														}
+														if pkg.SourceType == selfservicepackage.SourceTypeUpload && pkg.FilePath != "" && catalog.FileAvailable[pkg.ID] {
 														<a
 															href={ templ.URL(fmt.Sprintf("/api/v1/packages/download/%s?tenant=%s", pkg.ID.String(), commonInfo.TenantID)) }
 															title={ i18n.T(ctx, "packages.download", i18n.Default("Download")) }
@@ -264,8 +362,12 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 								</tbody>
 							</table>
 							for _, pkg := range pkgs {
-								@EditPackageModal(pkg, commonInfo)
-								@AssignPackageModal(pkg, profiles, commonInfo)
+								@EditPackageModal(pkg, catalog, commonInfo)
+								@PackageAudienceModal(pkg, catalog, commonInfo)
+								@PackageAudienceRemoveModal(pkg, commonInfo)
+								if packageAssignable(pkg) {
+									@AssignPackageModal(pkg, profiles, commonInfo)
+								}
 								@DeletePackageModal(pkg, linkedProfiles[pkg.ID], commonInfo)
 							}
 							@partials.Pagination(c, p, "get", "#main", "outerHTML", string(templ.URL(partials.GetNavigationUrl(commonInfo, "/software/packages"))), itemsPerPage)
@@ -277,8 +379,43 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 						}
 			</div>
 		</div>
-		@NewPackageModal(commonInfo)
+		@NewPackageModal(catalog, commonInfo)
 		<script>
+			function toggleAudience(root) {
+				if (!root) { return; }
+				var checked = root.querySelector('input[name=self_service_scope]:checked');
+				var list = root.querySelector('[data-role=recipients]');
+				if (list) { list.classList.toggle('hidden', !checked || checked.value !== 'selected'); }
+			}
+
+			function setSectionState(section, visible) {
+				if (!section) { return; }
+				section.classList.toggle('hidden', !visible);
+				section.querySelectorAll('input').forEach(function(input) { input.disabled = !visible; });
+			}
+
+			// The add/edit forms only offer the fields that make sense for the package type:
+			// EXE is upload only, Winget is installed by its ID, MSI and ZIP can be uploaded or downloaded.
+			function applyPackageType(form) {
+				if (!form) { return; }
+				var type = form.querySelector('[name=package_type]');
+				var source = form.querySelector('[name=source_type]');
+				if (!type || !source) { return; }
+				var uploadOpt = source.querySelector('option[value=upload]');
+				var httpsOpt = source.querySelector('option[value=https]');
+				if (type.value === 'exe') { source.value = 'upload'; }
+				if (type.value === 'winget') { source.value = 'https'; }
+				if (uploadOpt) { uploadOpt.disabled = type.value === 'winget'; }
+				if (httpsOpt) { httpsOpt.disabled = type.value === 'exe'; }
+				var isWinget = type.value === 'winget';
+				var isUpload = source.value === 'upload';
+				setSectionState(form.querySelector('[data-role=file-section]'), isUpload);
+				setSectionState(form.querySelector('[data-role=https-section]'), !isUpload && !isWinget);
+				setSectionState(form.querySelector('[data-role=winget-section]'), isWinget);
+			}
+
+			document.querySelectorAll('form[data-package-form]').forEach(applyPackageType);
+
 			function selectPackageIcon(inputId, previewId, iconName, btn) {
 				var input = document.getElementById(inputId);
 				var preview = document.getElementById(previewId);
@@ -372,11 +509,12 @@ templ PackageModalError(message string) {
 	}
 }
 
-templ NewPackageModal(commonInfo *partials.CommonInfo) {
+templ NewPackageModal(catalog CatalogData, commonInfo *partials.CommonInfo) {
 	<div id="new-package-modal" class="uk-modal" uk-modal>
 		<div class="uk-modal-dialog uk-margin-auto-vertical w-2/3">
 			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
 			<form
+					data-package-form
 				hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, "/packages/new"))) }
 				hx-encoding="multipart/form-data"
 				hx-target="#main"
@@ -458,53 +596,12 @@ templ NewPackageModal(commonInfo *partials.CommonInfo) {
 						<textarea name="description" class="uk-textarea" rows="2" placeholder="Brief description of this software package"></textarea>
 					</div>
 
-					<div class="grid grid-cols-3 gap-4">
-						<div>
-							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.package_type", i18n.Default("Package Type")) } <span class="text-red-500">*</span></label>
-							<select name="package_type" class="uk-select">
-								<option value="msi">MSI</option>
-								<option value="exe">EXE</option>
-								<option value="zip">ZIP</option>
-								<option value="winget">Winget</option>
-							</select>
-						</div>
-						<div>
-							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.source_type", i18n.Default("Source Type")) } <span class="text-red-500">*</span></label>
-							<select
-								id="new-source-type"
-								name="source_type"
-								class="uk-select"
-								onchange="if (this.value === 'upload') { document.getElementById('new-file-section').classList.remove('hidden'); document.getElementById('new-url-section').classList.add('hidden'); } else { document.getElementById('new-file-section').classList.add('hidden'); document.getElementById('new-url-section').classList.remove('hidden'); }"
-							>
-								<option value="upload">{ i18n.T(ctx, "packages.upload", i18n.Default("Upload")) }</option>
-								<option value="https">{ i18n.T(ctx, "packages.https", i18n.Default("HTTPS")) }</option>
-							</select>
-						</div>
-						<div>
-							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.execution_context", i18n.Default("Execution Context")) } <span class="text-red-500">*</span></label>
-							<select name="execution_context" class="uk-select">
-								<option value="system">SYSTEM</option>
-								<option value="user">User</option>
-							</select>
-						</div>
-					</div>
-
-					<div id="new-file-section" class="flex flex-col gap-1">
-						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.file", i18n.Default("Installation File")) }</label>
-						<input type="file" name="file" class="uk-input" accept=".msi,.exe,.zip" />
-						<span class="text-xs text-muted-foreground">Supported file types: .msi, .exe, .zip. SHA-256 will be calculated automatically by server.</span>
-					</div>
-
-					<div id="new-url-section" class="flex flex-col gap-1 hidden">
-						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.source_url", i18n.Default("Source URL / Winget ID")) }</label>
-						<input type="text" name="source_url" class="uk-input" placeholder="https://example.com/installer.msi or Winget Package ID" />
-					</div>
-
+					@PackageSpecFields(nil)
 					<div>
 						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.silent_args", i18n.Default("Silent Arguments")) }</label>
 						<input type="text" name="silent_args" class="uk-input font-mono text-xs" placeholder="/quiet /norestart" />
 					</div>
-
+					@PackageAudienceFields("", map[string]bool{}, catalog.Agents)
 					<div class="flex items-center gap-2 pt-2">
 						<label class="flex items-center gap-2 text-sm cursor-pointer dark:text-white">
 							<input type="checkbox" name="enabled" class="uk-checkbox" checked />
@@ -525,12 +622,12 @@ templ NewPackageModal(commonInfo *partials.CommonInfo) {
 	</div>
 }
 
-templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonInfo) {
+templ EditPackageModal(pkg *ent.SelfServicePackage, catalog CatalogData, commonInfo *partials.CommonInfo) {
 	{{
 		modalID := fmt.Sprintf("edit-package-modal-%s", pkg.ID.String())
-		sourceTypeID := fmt.Sprintf("edit-source-type-%s", pkg.ID.String())
-		fileSecID := fmt.Sprintf("edit-file-section-%s", pkg.ID.String())
-		urlSecID := fmt.Sprintf("edit-url-section-%s", pkg.ID.String())
+
+
+
 		iconInputID := fmt.Sprintf("edit-package-icon-input-%s", pkg.ID.String())
 		iconPreviewID := fmt.Sprintf("edit-package-icon-preview-%s", pkg.ID.String())
 		iconErrorID := fmt.Sprintf("edit-package-icon-error-%s", pkg.ID.String())
@@ -542,6 +639,7 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 		<div class="uk-modal-dialog uk-margin-auto-vertical w-2/3">
 			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
 			<form
+					data-package-form
 				hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/packages/edit/%s", pkg.ID.String())))) }
 				hx-encoding="multipart/form-data"
 				hx-target="#main"
@@ -631,55 +729,12 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonI
 						<textarea name="description" class="uk-textarea" rows="2">{ pkg.Description }</textarea>
 					</div>
 
-					<div class="grid grid-cols-3 gap-4">
-						<div>
-							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.package_type", i18n.Default("Package Type")) } <span class="text-red-500">*</span></label>
-							<select name="package_type" class="uk-select">
-								<option value="msi" selected?={ pkg.PackageType == selfservicepackage.PackageTypeMsi }>MSI</option>
-								<option value="exe" selected?={ pkg.PackageType == selfservicepackage.PackageTypeExe }>EXE</option>
-								<option value="zip" selected?={ pkg.PackageType == selfservicepackage.PackageTypeZip }>ZIP</option>
-								<option value="winget" selected?={ pkg.PackageType == selfservicepackage.PackageTypeWinget }>Winget</option>
-							</select>
-						</div>
-						<div>
-							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.source_type", i18n.Default("Source Type")) } <span class="text-red-500">*</span></label>
-							<select
-								id={ sourceTypeID }
-								name="source_type"
-								class="uk-select"
-								onchange={ templ.ComponentScript{Call: fmt.Sprintf("if (this.value === 'upload') { document.getElementById('%s').classList.remove('hidden'); document.getElementById('%s').classList.add('hidden'); } else { document.getElementById('%s').classList.add('hidden'); document.getElementById('%s').classList.remove('hidden'); }", fileSecID, urlSecID, fileSecID, urlSecID)} }
-							>
-								<option value="upload" selected?={ pkg.SourceType == selfservicepackage.SourceTypeUpload }>{ i18n.T(ctx, "packages.upload", i18n.Default("Upload")) }</option>
-								<option value="https" selected?={ pkg.SourceType == selfservicepackage.SourceTypeHTTPS }>{ i18n.T(ctx, "packages.https", i18n.Default("HTTPS")) }</option>
-							</select>
-						</div>
-						<div>
-							<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.execution_context", i18n.Default("Execution Context")) } <span class="text-red-500">*</span></label>
-							<select name="execution_context" class="uk-select">
-								<option value="system" selected?={ pkg.ExecutionContext == selfservicepackage.ExecutionContextSystem }>SYSTEM</option>
-								<option value="user" selected?={ pkg.ExecutionContext == selfservicepackage.ExecutionContextUser }>User</option>
-							</select>
-						</div>
-					</div>
-
-					<div id={ fileSecID } class={ "flex flex-col gap-1", templ.KV("hidden", pkg.SourceType != selfservicepackage.SourceTypeUpload) }>
-						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.file", i18n.Default("Replace Installation File")) }</label>
-						<input type="file" name="file" class="uk-input" accept=".msi,.exe,.zip" />
-						if pkg.FilePath != "" {
-							<span class="text-xs text-muted-foreground">Current file configured. Leave empty to keep existing file. SHA-256 is auto-calculated on upload.</span>
-						}
-					</div>
-
-					<div id={ urlSecID } class={ "flex flex-col gap-1", templ.KV("hidden", pkg.SourceType == selfservicepackage.SourceTypeUpload) }>
-						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.source_url", i18n.Default("Source URL / Winget ID")) }</label>
-						<input type="text" name="source_url" class="uk-input" value={ pkg.SourceURL } placeholder="https://example.com/installer.msi" />
-					</div>
-
+					@PackageSpecFields(pkg)
 					<div>
 						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.silent_args", i18n.Default("Silent Arguments")) }</label>
 						<input type="text" name="silent_args" class="uk-input font-mono text-xs" value={ pkg.SilentArgs } placeholder="/quiet /norestart" />
 					</div>
-
+					@PackageAudienceFields(packageAudienceScope(pkg), packageRecipientSet(pkg), catalog.Agents)
 					<div class="flex items-center gap-2 pt-2">
 						<label class="flex items-center gap-2 text-sm cursor-pointer dark:text-white">
 							<input type="checkbox" name="enabled" class="uk-checkbox" checked?={ pkg.Enabled } />
@@ -708,7 +763,7 @@ templ AssignPackageModal(pkg *ent.SelfServicePackage, profiles []*ent.Profile, c
 				<div class="uk-modal-header"><h3 class="uk-modal-title">{ i18n.T(ctx, "packages.assign", i18n.Default("Assign to profile")) }</h3></div>
 				<div class="uk-modal-body">
 					<div id={ errorID } role="alert" aria-live="polite"></div>
-					<label for={ fmt.Sprintf("assign-profile-%s", pkg.ID.String()) } class="uk-form-label">{ i18n.T(ctx, "packages.profile", i18n.Default("Profile")) }</label>
+					<label for={ fmt.Sprintf("assign-profile-%s", pkg.ID.String()) } class="uk-form-label dark:text-white">{ i18n.T(ctx, "packages.profile", i18n.Default("Profile")) }</label>
 					<select id={ fmt.Sprintf("assign-profile-%s", pkg.ID.String()) } name="profile_id" class="uk-select" required disabled?={ len(profiles) == 0 }>
 						for _, profile := range profiles {
 							<option value={ strconv.Itoa(profile.ID) }>{ profile.Name }</option>
@@ -717,7 +772,7 @@ templ AssignPackageModal(pkg *ent.SelfServicePackage, profiles []*ent.Profile, c
 					if pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload {
 						@partials.EXERegistryFields("", "", "-"+pkg.ID.String())
 						<div class="mt-2">
-							<label for={ "exe-timeout-" + pkg.ID.String() } class="uk-form-label">{ i18n.T(ctx, "tasks.timeout") }</label>
+							<label for={ "exe-timeout-" + pkg.ID.String() } class="uk-form-label dark:text-white">{ i18n.T(ctx, "tasks.timeout") }</label>
 							<input id={ "exe-timeout-" + pkg.ID.String() } name="task-timeout" type="number" min="0" max="86400" class="uk-input" placeholder={ i18n.T(ctx, "tasks.timeout_help") }/>
 						</div>
 					}
@@ -774,6 +829,176 @@ templ DeletePackageModal(pkg *ent.SelfServicePackage, linkedProfiles []*ent.Prof
 							<span>{ i18n.T(ctx, "Delete", i18n.Default("Delete")) }</span>
 						</button>
 					}
+				</div>
+			</form>
+		</div>
+	</div>
+}
+
+templ PackageSpecFields(pkg *ent.SelfServicePackage) {
+	{{
+		pkgType := selfservicepackage.PackageTypeMsi
+		sourceType := selfservicepackage.SourceTypeUpload
+		sourceURL := ""
+		contextUser := false
+		hasFile := false
+		if pkg != nil {
+			pkgType = pkg.PackageType
+			sourceType = pkg.SourceType
+			sourceURL = pkg.SourceURL
+			contextUser = pkg.ExecutionContext == selfservicepackage.ExecutionContextUser
+			hasFile = pkg.FilePath != ""
+		}
+		if pkgType == selfservicepackage.PackageTypeExe {
+			sourceType = selfservicepackage.SourceTypeUpload
+		}
+		if pkgType == selfservicepackage.PackageTypeWinget {
+			sourceType = selfservicepackage.SourceTypeHTTPS
+		}
+		isWinget := pkgType == selfservicepackage.PackageTypeWinget
+		isUpload := sourceType == selfservicepackage.SourceTypeUpload
+	}}
+	<div class="grid grid-cols-3 gap-4">
+		<div>
+			<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.package_type", i18n.Default("Package Type")) } <span class="text-red-500">*</span></label>
+			<select name="package_type" class="uk-select" onchange="applyPackageType(this.form)">
+				<option value="msi" selected?={ pkgType == selfservicepackage.PackageTypeMsi }>MSI</option>
+				<option value="exe" selected?={ pkgType == selfservicepackage.PackageTypeExe }>EXE</option>
+				<option value="zip" selected?={ pkgType == selfservicepackage.PackageTypeZip }>ZIP</option>
+				<option value="winget" selected?={ pkgType == selfservicepackage.PackageTypeWinget }>Winget</option>
+			</select>
+		</div>
+		<div>
+			<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.source_type", i18n.Default("Source Type")) } <span class="text-red-500">*</span></label>
+			<select name="source_type" class="uk-select" onchange="applyPackageType(this.form)">
+				<option value="upload" selected?={ isUpload } disabled?={ isWinget }>{ i18n.T(ctx, "packages.upload", i18n.Default("Upload")) }</option>
+				<option value="https" selected?={ !isUpload } disabled?={ pkgType == selfservicepackage.PackageTypeExe }>{ i18n.T(ctx, "packages.https", i18n.Default("HTTPS")) }</option>
+			</select>
+		</div>
+		<div>
+			<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.execution_context", i18n.Default("Execution Context")) } <span class="text-red-500">*</span></label>
+			<select name="execution_context" class="uk-select">
+				<option value="system" selected?={ !contextUser }>SYSTEM</option>
+				<option value="user" selected?={ contextUser }>User</option>
+			</select>
+		</div>
+	</div>
+	<div data-role="file-section" class={ "flex flex-col gap-1", templ.KV("hidden", !isUpload) }>
+		<label class="uk-form-label font-semibold text-xs dark:text-white">
+			if hasFile {
+				{ i18n.T(ctx, "packages.file_replace", i18n.Default("Replace Installation File")) }
+			} else {
+				{ i18n.T(ctx, "packages.file", i18n.Default("Installation File")) } <span class="text-red-500">*</span>
+			}
+		</label>
+		<input type="file" name="file" class="uk-input" accept=".msi,.exe,.zip" disabled?={ !isUpload } />
+		if hasFile {
+			<span class="text-xs text-muted-foreground">Current file configured. Leave empty to keep existing file. SHA-256 is auto-calculated on upload.</span>
+		} else {
+			<span class="text-xs text-muted-foreground">Supported file types: .msi, .exe, .zip. SHA-256 will be calculated automatically by server.</span>
+		}
+		if pkgType == selfservicepackage.PackageTypeExe {
+			<span class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.exe_upload_only", i18n.Default("EXE packages must be uploaded.")) }</span>
+		}
+	</div>
+	<div data-role="https-section" class={ "flex flex-col gap-1", templ.KV("hidden", isUpload || isWinget) }>
+		<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.source_url_https", i18n.Default("Source URL")) } <span class="text-red-500">*</span></label>
+		<input type="text" name="source_url" class="uk-input" value={ sourceURLFor(sourceURL, isWinget) } placeholder="https://example.com/installer.msi" disabled?={ isUpload || isWinget } />
+	</div>
+	<div data-role="winget-section" class={ "flex flex-col gap-1", templ.KV("hidden", !isWinget) }>
+		<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.winget_id", i18n.Default("Winget ID")) } <span class="text-red-500">*</span></label>
+		<input type="text" name="source_url" class="uk-input font-mono" value={ wingetIDFor(sourceURL, isWinget) } placeholder="Mozilla.Firefox" disabled?={ !isWinget } />
+		<span class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.winget_id_help", i18n.Default("The package is installed from the Winget repository by its ID.")) }</span>
+	</div>
+}
+
+func sourceURLFor(sourceURL string, isWinget bool) string {
+	if isWinget {
+		return ""
+	}
+	return sourceURL
+}
+
+func wingetIDFor(sourceURL string, isWinget bool) string {
+	if !isWinget {
+		return ""
+	}
+	return sourceURL
+}
+
+templ PackageAudienceFields(scope string, selected map[string]bool, agents []*ent.Agent) {
+	<div data-audience class="flex flex-col gap-2 border border-border rounded p-3">
+		<span class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.audience_title", i18n.Default("Self-service portal audience")) } <span class="text-red-500">*</span></span>
+		<p class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.audience_help", i18n.Default("Choose who sees this package in the self-service portal. Profile assignment is independent.")) }</p>
+		<label class="uk-form-label flex items-center gap-2 text-sm cursor-pointer dark:text-white">
+			<input type="radio" name="self_service_scope" value="all" class="uk-radio" checked?={ scope == "all" } onchange="toggleAudience(this.closest('[data-audience]'))" />
+			<span>{ i18n.T(ctx, "packages.audience_all", i18n.Default("All agents of this organization")) }</span>
+		</label>
+		<label class="uk-form-label flex items-center gap-2 text-sm cursor-pointer dark:text-white">
+			<input type="radio" name="self_service_scope" value="selected" class="uk-radio" checked?={ scope == "selected" } onchange="toggleAudience(this.closest('[data-audience]'))" />
+			<span>{ i18n.T(ctx, "packages.audience_selected", i18n.Default("Selected agents")) }</span>
+		</label>
+		<div data-role="recipients" class={ "flex flex-col gap-1 max-h-40 overflow-y-auto pl-6", templ.KV("hidden", scope != "selected") }>
+			if len(agents) == 0 {
+				<span class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.audience_no_agents", i18n.Default("There are no agents to select")) }</span>
+			}
+			for _, a := range agents {
+				<label class="flex items-center gap-2 text-xs cursor-pointer dark:text-white">
+					<input type="checkbox" name="recipients" value={ a.ID } class="uk-checkbox" checked?={ selected[a.ID] } />
+					<span>{ catalogAgentLabel(a) }</span>
+				</label>
+			}
+		</div>
+		<label class="uk-form-label flex items-center gap-2 text-sm cursor-pointer dark:text-white">
+			<input type="radio" name="self_service_scope" value="none" class="uk-radio" checked?={ scope == "none" } onchange="toggleAudience(this.closest('[data-audience]'))" />
+			<span>{ i18n.T(ctx, "packages.audience_none", i18n.Default("Nobody (not in the portal)")) }</span>
+		</label>
+	</div>
+}
+
+templ PackageAudienceModal(pkg *ent.SelfServicePackage, catalog CatalogData, commonInfo *partials.CommonInfo) {
+	{{ errorID := fmt.Sprintf("self-service-error-%s", pkg.ID.String()) }}
+	<div id={ fmt.Sprintf("audience-modal-%s", pkg.ID.String()) } class="uk-modal" uk-modal>
+		<div class="uk-modal-dialog uk-margin-auto-vertical">
+			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
+			<form hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/software/packages/%s/self-service", pkg.ID.String())))) } hx-target={ fmt.Sprintf("#%s", errorID) } hx-swap="innerHTML">
+				<div class="uk-modal-header">
+					<h3 class="uk-modal-title dark:text-white">{ i18n.T(ctx, "packages.self_service", i18n.Default("Self-service")) }: { pkg.Name }</h3>
+				</div>
+				<div class="uk-modal-body flex flex-col gap-4 max-h-[70vh] overflow-y-auto">
+					<div id={ errorID } role="alert" aria-live="polite"></div>
+					@PackageAudienceFields(packageAudienceScope(pkg), packageRecipientSet(pkg), catalog.Agents)
+					if !pkg.Enabled {
+						<p class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.audience_disabled", i18n.Default("This package is disabled, so it is not offered until you enable it.")) }</p>
+					}
+				</div>
+				<div class="uk-modal-footer text-right flex justify-end gap-2">
+					<button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel", i18n.Default("Cancel")) }</button>
+					<button class="uk-button uk-button-primary" type="submit">{ i18n.T(ctx, "Save", i18n.Default("Save")) }</button>
+				</div>
+			</form>
+		</div>
+	</div>
+}
+
+templ PackageAudienceRemoveModal(pkg *ent.SelfServicePackage, commonInfo *partials.CommonInfo) {
+	{{ errorID := fmt.Sprintf("self-service-remove-error-%s", pkg.ID.String()) }}
+	<div id={ fmt.Sprintf("audience-remove-modal-%s", pkg.ID.String()) } class="uk-modal" uk-modal>
+		<div class="uk-modal-dialog uk-margin-auto-vertical">
+			<button class="uk-modal-close-default dark:text-white" type="button" uk-close></button>
+			<form hx-post={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/software/packages/%s/self-service", pkg.ID.String())))) } hx-target={ fmt.Sprintf("#%s", errorID) } hx-swap="innerHTML">
+				<input type="hidden" name="self_service_scope" value="none" />
+				<div class="uk-modal-header">
+					<h3 class="uk-modal-title dark:text-white">{ i18n.T(ctx, "packages.self_service_remove", i18n.Default("Remove from self-service")) }</h3>
+				</div>
+				<div class="uk-modal-body">
+					<div id={ errorID } role="alert" aria-live="polite"></div>
+					<p class="dark:text-white">{ i18n.T(ctx, "packages.audience_remove_confirm", i18n.Default("The package will no longer be offered in the self-service portal. Profile assignments are not changed.")) }</p>
+					<p class="font-bold text-sm mt-2 dark:text-white">{ pkg.Name }</p>
+				</div>
+				<div class="uk-modal-footer text-right flex justify-end gap-2">
+					<button class="uk-button uk-button-default uk-modal-close" type="button">{ i18n.T(ctx, "Cancel", i18n.Default("Cancel")) }</button>
+					<button class="uk-button uk-button-danger" type="submit">{ i18n.T(ctx, "packages.audience_remove_action", i18n.Default("Remove")) }</button>
 				</div>
 			</form>
 		</div>
