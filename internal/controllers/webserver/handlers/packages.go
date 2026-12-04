@@ -845,8 +845,11 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 	// (the package is offered to this agent) or the profile channel. They are independent.
 	isUploadedEXE := pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload
 	if !identity.Session && !global && h.Model.AgentCanAccessPortalPackage(ctx, identity.TenantID, identity.AgentID, pkgID) {
-		// Portal audience grants the download, but an uploaded EXE is installable only
-		// through the exe_install task of a profile, which carries its detection metadata.
+		// Portal audience grants the download. An uploaded EXE additionally needs a profile
+		// exe_install assignment: SetSelfServicePackageAudience/ValidateAudienceForPackage already
+		// refuse to offer such an EXE, so this read-side check is defense in depth for legacy or
+		// hand-edited rows. The agent executor can install an exe directly, so this is a
+		// console policy (an EXE is offered only with detection metadata), not an agent limit.
 		if isUploadedEXE && !h.Model.UploadedEXEHasProfileAssignment(ctx, identity.TenantID, pkgID) {
 			return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 		}

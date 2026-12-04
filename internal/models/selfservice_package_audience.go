@@ -219,8 +219,9 @@ func applyAudience(update *ent.SelfServicePackageUpdateOne, audience PackageAudi
 }
 
 // CountEnabledPackagesWithoutAudience reports the enabled packages that nobody can see in
-// the self-service portal because no audience decision was ever made (fail-closed). It
-// only reads: the audience is never filled in on behalf of an administrator.
+// the self-service portal (fail-closed: self_service_all=false and no recipients). The
+// count cannot tell a legacy package from one deliberately set to "nobody". It only
+// reads: the audience is never filled in on behalf of an administrator.
 func (m *Model) CountEnabledPackagesWithoutAudience(ctx context.Context) (int, error) {
 	return m.Client.SelfServicePackage.Query().
 		Where(

@@ -20,7 +20,7 @@ psql "$DATABASE_URL" -c "\d self_service_packages" | grep self_service_all   # v
 
 Existing rows get `false`: **nobody sees an old package** until an administrator
 picks an audience. There is no backfill (see `reportPackagesWithoutAudience` in
-`internal/common/db.go`, which only logs a warning).
+`internal/common/db.go`, which only logs an informational line, because a package deliberately set to "nobody" is stored the same way).
 
 ### Who depends on the column
 
@@ -38,15 +38,33 @@ picks an audience. There is no backfill (see `reportPackagesWithoutAudience` in
 
 Rolling back is the reverse: worker → console → run the down script last.
 
-### Ent pin order after merging (ent → console → worker)
+### Dependency re-pin after merging (ent AND nats → console → worker)
 
-The console `go.mod` currently pins ent to the PR #7 commit
-(`github.com/open-uem/ent` replaced by `abudabi16955/ent`, `bcedd358d4e8`).
-After ent PR #7 is merged, that pseudo-version no longer points at a commit on
-`main`. **Re-pin the console to the merge commit of ent `main`** before the
-console PR is merged (and the same for the worker): merge ent first, then
-re-pin and merge the console, then re-pin and merge the worker.
+The console `go.mod` does not use upstream `open-uem` modules; it redirects both to
+the fork with `replace` directives:
+
+| Module | Current `replace` target | Why it must move |
+| --- | --- | --- |
+| `github.com/open-uem/ent` | `github.com/abudabi16955/ent v0.0.0-20261204100359-bcedd358d4e8` | ent PR #7 commit (`self_service_all`); not on `main` until merged |
+| `github.com/open-uem/nats` | `github.com/abudabi16955/nats v0.0.0-20261203060936-d9b4250cbad0` | fork commit of the shared payloads; not on `open-uem/nats` `main` until its PR is merged |
+
+After the PRs are merged these pseudo-versions no longer point at commits on the
+upstream `main` branches, so **both pins are mandatory to update**, not only ent.
+Order:
+
+1. Merge ent PR #7 (`open-uem/ent`).
+2. Merge the nats PR (`open-uem/nats`).
+3. Console: re-pin ent to the `open-uem/ent` merge commit and nats to the
+   `open-uem/nats` merge commit, and **remove both `replace ... => abudabi16955/...`
+   lines**.
+4. Worker: the same re-pin of both modules (its `go.mod` has its own `replace` lines).
+5. Merge the console PR.
+6. Merge the worker PR.
+
 ```sh
-GOWORK=off go get github.com/open-uem/ent@<ent-main-sha> && GOWORK=off go mod tidy
-GOWORK=off go build ./... && GOWORK=off go vet ./...
+GOWORK=off go get github.com/open-uem/ent@<ent-main-sha> github.com/open-uem/nats@<nats-main-sha>
+# then delete the two `replace github.com/open-uem/{ent,nats} => github.com/abudabi16955/...` lines
+GOWORK=off go mod tidy
+GOWORK=off go build ./... && GOWORK=off go vet ./... && GOWORK=off go test ./...
+GOWORK=off go mod tidy -diff   # must exit 0
 ```
