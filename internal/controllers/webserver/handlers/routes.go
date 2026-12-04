@@ -556,6 +556,7 @@ func (h *Handler) Register(e *echo.Echo, registerRateLimit float64) {
 	e.POST("/software/packages/edit/:id", h.UpdatePackage, h.IsAuthenticated)
 	e.DELETE("/software/packages/:id", h.DeletePackage, h.IsAuthenticated)
 	e.POST("/software/packages/:id/assign", h.AssignPackage, h.IsAuthenticated)
+	e.POST("/software/packages/:id/self-service", h.SetPackageSelfService, h.IsAuthenticated)
 
 	e.GET("/tenant/:tenant/software/packages", h.Packages, h.IsAuthenticated)
 	e.POST("/tenant/:tenant/software/packages", h.Packages, h.IsAuthenticated)
@@ -563,6 +564,7 @@ func (h *Handler) Register(e *echo.Echo, registerRateLimit float64) {
 	e.POST("/tenant/:tenant/software/packages/edit/:id", h.UpdatePackage, h.IsAuthenticated)
 	e.DELETE("/tenant/:tenant/software/packages/:id", h.DeletePackage, h.IsAuthenticated)
 	e.POST("/tenant/:tenant/software/packages/:id/assign", h.AssignPackage, h.IsAuthenticated)
+	e.POST("/tenant/:tenant/software/packages/:id/self-service", h.SetPackageSelfService, h.IsAuthenticated)
 
 	e.GET("/tenant/:tenant/site/:site/software/packages", h.Packages, h.IsAuthenticated)
 	e.POST("/tenant/:tenant/site/:site/software/packages", h.Packages, h.IsAuthenticated)
@@ -570,6 +572,7 @@ func (h *Handler) Register(e *echo.Echo, registerRateLimit float64) {
 	e.POST("/tenant/:tenant/site/:site/software/packages/edit/:id", h.UpdatePackage, h.IsAuthenticated)
 	e.DELETE("/tenant/:tenant/site/:site/software/packages/:id", h.DeletePackage, h.IsAuthenticated)
 	e.POST("/tenant/:tenant/site/:site/software/packages/:id/assign", h.AssignPackage, h.IsAuthenticated)
+	e.POST("/tenant/:tenant/site/:site/software/packages/:id/self-service", h.SetPackageSelfService, h.IsAuthenticated)
 
 	// Software Hub - Quick Deploy
 	e.GET("/software/deploy", h.DeployInstall, h.IsAuthenticated)

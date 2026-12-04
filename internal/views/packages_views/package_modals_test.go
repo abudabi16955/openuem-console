@@ -69,7 +69,7 @@ func TestPackagesTableUsesStableColumnsAndThemeBadge(t *testing.T) {
 	linuxPackage := &ent.SelfServicePackage{ID: uuid.New(), Name: "Linux archive", Category: "General", Enabled: true, PackageType: selfservicepackage.PackageTypeZip, SourceType: selfservicepackage.SourceTypeHTTPS, ExecutionContext: selfservicepackage.ExecutionContextSystem}
 	pagination := partials.NewPaginationAndSort(10)
 	var rendered bytes.Buffer
-	require.NoError(t, Packages(echoContext, pagination, filters.SelfServicePackageFilter{Type: "exe"}, []*ent.SelfServicePackage{pkg, msi, winget, zipPackage, linuxPackage}, nil, map[uuid.UUID][]*ent.Profile{}, 10, &partials.CommonInfo{}).Render(ctx, &rendered))
+	require.NoError(t, Packages(echoContext, pagination, filters.SelfServicePackageFilter{Type: "exe"}, []*ent.SelfServicePackage{pkg, msi, winget, zipPackage, linuxPackage}, nil, map[uuid.UUID][]*ent.Profile{}, CatalogData{}, 10, &partials.CommonInfo{}).Render(ctx, &rendered))
 	html := rendered.String()
 	require.Contains(t, html, "uk-table-responsive w-full")
 	require.Contains(t, html, `class="w-48"`)

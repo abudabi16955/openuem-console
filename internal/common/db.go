@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"time"
@@ -63,6 +64,9 @@ func (w *Worker) StartDBConnectJob() error {
 		if err := w.Model.SetDefaultNickname(); err != nil {
 			log.Println("[WARN]: could not default nickname to default site")
 		}
+
+		// Software Catalog: never fill in an audience for the administrator, only report it
+		w.reportPackagesWithoutAudience()
 
 		// Create argon2 default password for openuem admin if not exist
 		if err := w.Model.CreateDefaultAdminPassword(w.ResetOpenUEMUser); err != nil {
@@ -154,6 +158,9 @@ func (w *Worker) StartDBConnectJob() error {
 				if err := w.Model.SetDefaultNickname(); err != nil {
 					log.Println("[WARN]: could not default nickname to default site")
 				}
+
+				// Software Catalog: never fill in an audience for the administrator, only report it
+				w.reportPackagesWithoutAudience()
 
 				// Create argon2 default password for openuem admin if not exist
 				if err := w.Model.CreateDefaultAdminPassword(w.ResetOpenUEMUser); err != nil {
@@ -509,4 +516,20 @@ func (w *Worker) EncryptSessionsTokens() error {
 	}
 
 	return nil
+}
+
+// reportPackagesWithoutAudience logs how many enabled Software Catalog packages the
+// self-service portal hides from every agent (self_service_all=false and no recipients).
+// A package deliberately set to "nobody" is stored exactly like one saved before the
+// audience existed, so this is informational, not a configuration error. No audience is
+// ever granted automatically.
+func (w *Worker) reportPackagesWithoutAudience() {
+	n, err := w.Model.CountEnabledPackagesWithoutAudience(context.Background())
+	if err != nil {
+		log.Printf("[WARN]: could not count self-service packages without audience: %v", err)
+		return
+	}
+	if n > 0 {
+		log.Printf("[INFO]: %d enabled self-service packages are invisible to the portal (self_service_all=false, no recipients); set an audience in Software > Packages if they should be offered", n)
+	}
 }

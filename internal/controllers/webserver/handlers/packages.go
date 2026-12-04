@@ -203,7 +203,126 @@ func (h *Handler) Packages(c echo.Context) error {
 		}
 	}
 
-	return RenderView(c, packages_views.PackagesIndex(" | Software", packages_views.Packages(c, p, f, pkgs, profiles, linkedProfiles, itemsPerPage, commonInfo), commonInfo))
+	catalog, err := h.packageCatalogData(c, tenantID, pkgs)
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(err.Error(), false))
+	}
+
+	return RenderView(c, packages_views.PackagesIndex(" | Software", packages_views.Packages(c, p, f, pkgs, profiles, linkedProfiles, catalog, itemsPerPage, commonInfo), commonInfo))
+}
+
+// packageCatalogData gathers what the Software Catalog needs besides the packages:
+// the selectable agents (including recipients that are no longer enabled, so saving
+// does not silently drop them) and whether each uploaded file is still on disk.
+func (h *Handler) packageCatalogData(c echo.Context, tenantID int, pkgs []*ent.SelfServicePackage) (packages_views.CatalogData, error) {
+	agents, err := h.Model.GetPackageRecipientCandidates(c.Request().Context(), tenantID)
+	if err != nil {
+		return packages_views.CatalogData{}, err
+	}
+	known := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		known[a.ID] = true
+	}
+	files := make(map[uuid.UUID]bool, len(pkgs))
+	for _, pkg := range pkgs {
+		for _, recipient := range pkg.Edges.Recipients {
+			if !known[recipient.ID] {
+				known[recipient.ID] = true
+				agents = append(agents, recipient)
+			}
+		}
+		if pkg.SourceType == selfservicepackage.SourceTypeUpload && pkg.FilePath != "" {
+			if path, err := models.CanonicalManagedPackageFile(h.getPackagesDir(), pkg.FilePath); err == nil && path != "" {
+				files[pkg.ID] = true
+			}
+		}
+	}
+	return packages_views.CatalogData{Agents: agents, FileAvailable: files}, nil
+}
+
+// packageAudienceFromForm reads the explicit self-service decision of a form. The
+// returned message is empty when the decision is valid.
+func (h *Handler) packageAudienceFromForm(c echo.Context) (models.PackageAudience, string) {
+	params, _ := c.FormParams()
+	audience, err := models.ParsePackageAudience(c.FormValue("self_service_scope"), params["recipients"])
+	if err != nil {
+		return audience, h.packageErrorMessage(c, err)
+	}
+	return audience, ""
+}
+
+// isAudienceError reports the validation failures of an audience decision.
+func isAudienceError(err error) bool {
+	return errors.Is(err, models.ErrPackageRecipientInvalid) ||
+		errors.Is(err, models.ErrPackageAudienceNeedsTenant) ||
+		errors.Is(err, models.ErrPackageZIPNeedsAudience) ||
+		errors.Is(err, models.ErrPackageEXENeedsProfile)
+}
+
+// packageErrorMessage translates catalog validation errors for the modals.
+func (h *Handler) packageErrorMessage(c echo.Context, err error) string {
+	ctx := c.Request().Context()
+	switch {
+	case errors.Is(err, models.ErrPackageAudienceRequired):
+		return i18n.T(ctx, "packages.err_audience_required", i18n.Default("Choose who can see this package in the self-service portal"))
+	case errors.Is(err, models.ErrPackageRecipientsEmpty):
+		return i18n.T(ctx, "packages.err_recipients_empty", i18n.Default("Select at least one agent"))
+	case errors.Is(err, models.ErrPackageRecipientInvalid):
+		return i18n.T(ctx, "packages.err_recipient_invalid", i18n.Default("A selected agent is not available in this organization"))
+	case errors.Is(err, models.ErrPackageAudienceNeedsTenant):
+		return i18n.T(ctx, "packages.err_audience_global", i18n.Default("Select a tenant first: a global package cannot be offered to all or selected agents"))
+	case errors.Is(err, models.ErrPackageZIPNeedsAudience):
+		return i18n.T(ctx, "packages.err_zip_audience", i18n.Default("ZIP/script packages cannot be assigned to a profile, so they need a self-service audience"))
+	case errors.Is(err, models.ErrPackageEXENeedsProfile):
+		return i18n.T(ctx, "packages.err_exe_profile", i18n.Default("Assign this EXE package to a profile with an exe_install task before offering it in the self-service portal"))
+	case errors.Is(err, models.ErrPackageWingetIDRequired):
+		return i18n.T(ctx, "packages.err_winget_id_required", i18n.Default("The Winget ID is required for Winget packages"))
+	case errors.Is(err, models.ErrPackageWingetIDInvalid):
+		return i18n.T(ctx, "packages.err_winget_id_invalid", i18n.Default("The Winget ID is not valid, for example Mozilla.Firefox"))
+	case errors.Is(err, models.ErrPackageWingetNoUpload):
+		return i18n.T(ctx, "packages.err_winget_source", i18n.Default("Winget packages are installed by ID and cannot be uploaded"))
+	case errors.Is(err, models.ErrPackageEXEUploadOnly):
+		return i18n.T(ctx, "packages.err_exe_upload_only", i18n.Default("EXE packages must be uploaded"))
+	case errors.Is(err, models.ErrPackageHTTPSURLRequired):
+		return i18n.T(ctx, "packages.err_https_url", i18n.Default("Enter a valid https:// source URL"))
+	case errors.Is(err, models.ErrPackageUploadFileMissing):
+		return "Please select a file to upload"
+	}
+	return err.Error()
+}
+
+// SetPackageSelfService changes the portal audience of one package without touching
+// the rest of its definition (add, change or remove it from the self-service portal).
+func (h *Handler) SetPackageSelfService(c echo.Context) error {
+	commonInfo, err := h.GetCommonInfo(c)
+	if err != nil {
+		return err
+	}
+	tenantID, err := packageTenantID(commonInfo)
+	if err != nil {
+		return err
+	}
+	packageID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")), false))
+	}
+	target := fmt.Sprintf("#self-service-error-%s", packageID)
+	audience, message := h.packageAudienceFromForm(c)
+	if message != "" {
+		return h.renderPackageModalError(c, target, message)
+	}
+	if _, err := h.Model.SetSelfServicePackageAudience(c.Request().Context(), tenantID, packageID, audience); err != nil {
+		if ent.IsNotFound(err) {
+			return h.renderPackageModalError(c, target, i18n.T(c.Request().Context(), "packages.not_found", i18n.Default("Package not found")))
+		}
+		if isAudienceError(err) {
+			return h.renderPackageModalError(c, target, h.packageErrorMessage(c, err))
+		}
+		return h.renderPackageModalError(c, target, i18n.T(c.Request().Context(), "packages.self_service_failed", i18n.Default("Could not change the self-service audience")))
+	}
+	h.notifySelfServiceUpdate("update", packageID.String())
+	c.Response().Header().Set("HX-Redirect", partials.GetNavigationUrl(commonInfo, "/software/packages"))
+	return c.String(http.StatusOK, "")
 }
 
 func (h *Handler) renderPackageModalError(c echo.Context, target string, message string) error {
@@ -281,6 +400,18 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		return h.renderPackageModalError(c, errorTarget, "Invalid execution context")
 	}
 
+	audience, message := h.packageAudienceFromForm(c)
+	if message != "" {
+		return h.renderPackageModalError(c, errorTarget, message)
+	}
+	uploaded, uploadErr := c.FormFile("file")
+	if err := models.ValidatePackageSpec(pkgType, sourceType, sourceURL, uploadErr == nil && uploaded != nil); err != nil {
+		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+	}
+	if err := h.Model.ValidateAudienceForPackage(c.Request().Context(), tenantID, pkgType, sourceType, uuid.Nil, audience); err != nil {
+		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+	}
+
 	filePath := ""
 	uploadCommitted := false
 	defer func() {
@@ -341,10 +472,6 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		calcChecksum := hex.EncodeToString(hasher.Sum(nil))
 		filePath = destPath
 		checksum = calcChecksum
-	} else if sourceType == selfservicepackage.SourceTypeHTTPS {
-		if pkgType != selfservicepackage.PackageTypeWinget && sourceURL == "" {
-			return h.renderPackageModalError(c, errorTarget, "Source URL is required for HTTPS source type")
-		}
 	}
 
 	// Process uploaded custom icon or auto-extract icon
@@ -380,13 +507,17 @@ func (h *Handler) SavePackage(c echo.Context) error {
 		silentArgs,
 		icon,
 		enabled,
+		audience,
 	)
 	if err != nil {
+		if isAudienceError(err) {
+			return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not create package: %v", err))
 	}
 	uploadCommitted = true
 
-	_ = createdPkg
+	h.notifySelfServiceUpdate("create", createdPkg.ID.String())
 
 	redirectURL := "/software/packages"
 	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
@@ -458,6 +589,19 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	execContext := selfservicepackage.ExecutionContext(execContextStr)
 	if err := selfservicepackage.ExecutionContextValidator(execContext); err != nil {
 		return h.renderPackageModalError(c, errorTarget, "Invalid execution context")
+	}
+
+	audience, message := h.packageAudienceFromForm(c)
+	if message != "" {
+		return h.renderPackageModalError(c, errorTarget, message)
+	}
+	replacement, replacementErr := c.FormFile("file")
+	hasFile := (replacementErr == nil && replacement != nil) || existingPkg.FilePath != ""
+	if err := models.ValidatePackageSpec(pkgType, sourceType, sourceURL, hasFile); err != nil {
+		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+	}
+	if err := h.Model.ValidateAudienceForPackage(c.Request().Context(), tenantID, pkgType, sourceType, pkgID, audience); err != nil {
+		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
 	}
 
 	filePath := existingPkg.FilePath
@@ -562,10 +706,15 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 		silentArgs,
 		icon,
 		enabled,
+		audience,
 	)
 	if err != nil {
+		if isAudienceError(err) {
+			return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not update package: %v", err))
 	}
+	h.notifySelfServiceUpdate("update", pkgID.String())
 	updateCommitted = true
 	if newFilePath != "" && existingPkg.FilePath != "" && existingPkg.FilePath != newFilePath {
 		if oldPath, err := models.CanonicalManagedPackageFile(h.getPackagesDir(), existingPkg.FilePath); err == nil {
@@ -605,6 +754,7 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 		}
 		return h.renderPackageModalError(c, fmt.Sprintf("#delete-package-error-%s", pkgID), message)
 	}
+	h.notifySelfServiceUpdate("delete", pkgID.String())
 
 	redirectURL := "/software/packages"
 	redirectURL = partials.GetNavigationUrl(commonInfo, "/software/packages")
@@ -652,6 +802,7 @@ func (h *Handler) AssignPackage(c echo.Context) error {
 		}
 		return h.renderPackageModalError(c, fmt.Sprintf("#assign-package-error-%s", packageID), message)
 	}
+	h.notifySelfServiceUpdate("update", packageID.String())
 	c.Response().Header().Set("HX-Redirect", partials.GetNavigationUrl(commonInfo, "/software/packages"))
 	return c.String(http.StatusOK, "")
 }
@@ -690,8 +841,19 @@ func (h *Handler) DownloadPackage(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 	}
 
-	// 3. Agents must be allowed to download the package through a profile.
-	if !identity.Session {
+	// 3. Agents must be allowed to download the package: either the portal channel
+	// (the package is offered to this agent) or the profile channel. They are independent.
+	isUploadedEXE := pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload
+	if !identity.Session && !global && h.Model.AgentCanAccessPortalPackage(ctx, identity.TenantID, identity.AgentID, pkgID) {
+		// Portal audience grants the download. An uploaded EXE additionally needs a profile
+		// exe_install assignment: SetSelfServicePackageAudience/ValidateAudienceForPackage already
+		// refuse to offer such an EXE, so this read-side check is defense in depth for legacy or
+		// hand-edited rows. The agent executor can install an exe directly, so this is a
+		// console policy (an EXE is offered only with detection metadata), not an agent limit.
+		if isUploadedEXE && !h.Model.UploadedEXEHasProfileAssignment(ctx, identity.TenantID, pkgID) {
+			return echo.NewHTTPError(http.StatusNotFound, "Package not found")
+		}
+	} else if !identity.Session {
 		if pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload {
 			scopeTenantID := identity.TenantID
 			if global {
@@ -738,8 +900,16 @@ func (h *Handler) APIGetPackages(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 	}
 
-	// All paths now use tenant-scoped queries to prevent cross-tenant access
-	pkgs, err := h.Model.GetSelfServicePackagesForTenant(c.Request().Context(), identity.TenantID)
+	// All paths use tenant-scoped queries to prevent cross-tenant access. An agent only
+	// receives the packages the portal offers to it; a console session lists the whole
+	// catalog of its tenant.
+	var pkgs []*ent.SelfServicePackage
+	var err error
+	if identity.Session {
+		pkgs, err = h.Model.GetSelfServicePackagesForTenant(c.Request().Context(), identity.TenantID)
+	} else {
+		pkgs, err = h.Model.PortalPackagesForAgent(c.Request().Context(), identity.TenantID, identity.AgentID)
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Could not retrieve packages: %v", err))
 	}
@@ -766,6 +936,12 @@ func (h *Handler) APIGetPackages(c echo.Context) error {
 	response := make([]PackageResponse, 0, len(pkgs))
 	for _, p := range pkgs {
 		if !p.Enabled {
+			continue
+		}
+		// An uploaded EXE can only be installed through a profile exe_install task, so the
+		// portal does not offer one that no profile carries.
+		if !identity.Session && p.PackageType == selfservicepackage.PackageTypeExe && p.SourceType == selfservicepackage.SourceTypeUpload &&
+			!h.Model.UploadedEXEHasProfileAssignment(c.Request().Context(), identity.TenantID, p.ID) {
 			continue
 		}
 		resolvedIcon := icons.ResolveIconURL(p.Icon, p.Name)

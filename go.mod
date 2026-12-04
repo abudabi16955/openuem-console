@@ -31,6 +31,7 @@ require (
 	github.com/meyskens/go-turnstile v0.0.0-20230622160222-89160e594ca1
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/mssola/useragent v1.0.0
+	github.com/nats-io/nats-server/v2 v2.12.2
 	github.com/nats-io/nats.go v1.49.0
 	github.com/open-uem/ent v0.0.0-20260427091717-6f7d005adb1d
 	github.com/open-uem/nats v0.11.1-0.20260327113100-98373a46adcf
@@ -99,7 +100,6 @@ require (
 	github.com/mitchellh/go-wordwrap v1.0.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nats-io/jwt/v2 v2.8.0 // indirect
-	github.com/nats-io/nats-server/v2 v2.12.2 // indirect
 	github.com/nats-io/nkeys v0.4.15 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
 	github.com/pdfcpu/pdfcpu v0.11.1 // indirect
@@ -137,4 +137,4 @@ require (
 
 replace github.com/open-uem/nats => github.com/abudabi16955/nats v0.0.0-20261203060936-d9b4250cbad0
 
-replace github.com/open-uem/ent => github.com/abudabi16955/ent v0.0.0-20261203060923-98599114c231
+replace github.com/open-uem/ent => github.com/abudabi16955/ent v0.0.0-20261204100359-bcedd358d4e8
