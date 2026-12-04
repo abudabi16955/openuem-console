@@ -239,31 +239,10 @@ func (m *Model) SaveDeployInfo(data *openuem_nats.DeployAction, deploymentFailed
 	}
 
 	if data.Action == "uninstall" {
-		query := m.Client.Deployment.Update().
-			SetInstalled(timeZero).
-			SetFailed(false)
-
-		if data.PackageBranch != "" {
-			query.SetBranch(data.PackageBranch)
-		}
-
-		if data.PackageBrewType != "" {
-			query.SetBrewType(data.PackageBrewType)
-		}
-
-		if data.PackageVerified {
-			query.SetVerified(true)
-		}
-
-		if siteID == -1 {
-			return query.
-				Where(deployment.And(deployment.PackageID(data.PackageId), deployment.HasOwnerWith(agent.ID(data.AgentId), agent.HasSiteWith(site.HasTenantWith(tenant.ID(tenantID)))))).
-				Exec(context.Background())
-		} else {
-			return query.
-				Where(deployment.And(deployment.PackageID(data.PackageId), deployment.HasOwnerWith(agent.ID(data.AgentId), agent.HasSiteWith(site.ID(siteID), site.HasTenantWith(tenant.ID(tenantID)))))).
-				Exec(context.Background())
-		}
+		// Keep the deployment row untouched until the agent reports the result.
+		// The worker deletes it on a confirmed removal and marks it Failed
+		// otherwise, so a failed uninstall cannot silently drop the row.
+		return nil
 	}
 
 	return nil
