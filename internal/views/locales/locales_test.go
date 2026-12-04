@@ -3,6 +3,7 @@ package locales
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -200,6 +201,52 @@ func TestLocales_SoftwareTabKeysComplete(t *testing.T) {
 					assert.True(t, isStr, "key %s in %s.yaml is not string", expectedKey, loc)
 					assert.NotEmpty(t, s, "key %s in %s.yaml has empty translation", expectedKey, loc)
 				}
+			}
+		})
+	}
+}
+
+var expectedCatalogAudienceKeys = []string{
+	"audience_title", "audience_help", "audience_all", "audience_selected", "audience_none",
+	"audience_zip_required", "audience_uninstall_note",
+	"err_audience_required", "err_recipients_empty", "err_recipient_invalid",
+	"err_audience_global", "err_zip_audience", "err_exe_profile",
+}
+
+func packagesSection(t *testing.T, loc string) map[string]interface{} {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(".", loc+".yaml"))
+	require.NoError(t, err)
+	var raw map[string]interface{}
+	require.NoError(t, yaml.Unmarshal(data, &raw))
+	for _, v := range raw {
+		if m, ok := v.(map[string]interface{}); ok {
+			if pkgs, ok := m["packages"].(map[string]interface{}); ok {
+				return pkgs
+			}
+		}
+	}
+	require.FailNow(t, "packages section missing in "+loc)
+	return nil
+}
+
+// Every Software Catalog audience and validation key that the English file defines must be
+// translated in all seven languages, including the keys of the explicit audience rules.
+func TestLocales_CatalogAudienceKeysCompleteInSevenLanguages(t *testing.T) {
+	english := packagesSection(t, "en")
+	required := append([]string{}, expectedCatalogAudienceKeys...)
+	for key := range english {
+		if strings.HasPrefix(key, "audience_") || strings.HasPrefix(key, "err_") || strings.HasPrefix(key, "self_service") {
+			required = append(required, key)
+		}
+	}
+	for _, loc := range []string{"en", "ca", "de", "es", "fr", "no", "pt"} {
+		t.Run(loc, func(t *testing.T) {
+			pkgs := packagesSection(t, loc)
+			for _, key := range required {
+				val, ok := pkgs[key].(string)
+				assert.True(t, ok, "missing key packages.%s in %s.yaml", key, loc)
+				assert.NotEmpty(t, val, "empty packages.%s in %s.yaml", key, loc)
 			}
 		})
 	}

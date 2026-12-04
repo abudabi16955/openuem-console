@@ -3,7 +3,6 @@ package models
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	_ "github.com/mattn/go-sqlite3"
@@ -240,37 +239,4 @@ func TestUpdateKeepsAudienceUnlessGiven(t *testing.T) {
 	update(PackageAudience{RecipientIDs: []string{f.agentA2.ID}})
 	require.True(t, visible(f.agentA2.ID))
 	require.False(t, visible(f.agentA1.ID))
-}
-
-func TestBackfillSelfServiceAll(t *testing.T) {
-	ctx := context.Background()
-	f := newAudienceFixture(t, "audience-backfill")
-	legacy := f.create(t, f.tenantA, "legacy", true)
-	legacyDisabled := f.create(t, f.tenantA, "legacy-off", false)
-	selected := f.create(t, f.tenantA, "selected", true, PackageAudience{RecipientIDs: []string{f.agentA1.ID}})
-	chosenNone := f.create(t, f.tenantA, "none", true)
-
-	// Simulate rows written before the cutoff, except the one saved after it.
-	past := time.Now().Add(-48 * time.Hour)
-	for _, p := range []*ent.SelfServicePackage{legacy, legacyDisabled, selected} {
-		f.model.Client.SelfServicePackage.UpdateOneID(p.ID).SetUpdatedAt(past).ExecX(ctx)
-	}
-	cutoff := time.Now().Add(-time.Hour)
-	f.model.Client.SelfServicePackage.UpdateOneID(chosenNone.ID).SetUpdatedAt(time.Now()).ExecX(ctx)
-
-	n, err := f.model.BackfillSelfServiceAll(ctx, cutoff)
-	require.NoError(t, err)
-	require.Equal(t, 1, n, "only the enabled legacy package without audience")
-
-	all := func(p *ent.SelfServicePackage) bool {
-		return f.model.Client.SelfServicePackage.GetX(ctx, p.ID).SelfServiceAll
-	}
-	require.True(t, all(legacy))
-	require.False(t, all(legacyDisabled))
-	require.False(t, all(selected), "an explicit recipient list is kept")
-	require.False(t, all(chosenNone), "a decision made after the cutoff is kept")
-
-	n, err = f.model.BackfillSelfServiceAll(ctx, cutoff)
-	require.NoError(t, err)
-	require.Zero(t, n, "idempotent")
 }

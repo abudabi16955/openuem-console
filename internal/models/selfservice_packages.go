@@ -380,6 +380,11 @@ func (m *Model) CountSelfServicePackages(ctx context.Context, f filters.SelfServ
 // tenantID -1 denotes the global scope. An optional audience sets the portal
 // recipients; without one the package is visible to nobody until a decision is made.
 func (m *Model) CreateSelfServicePackageForTenant(ctx context.Context, tenantID int, name, description, category, version string, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, sourceURL, filePath, checksum string, execContext selfservicepackage.ExecutionContext, silentArgs, icon string, enabled bool, audience ...PackageAudience) (*ent.SelfServicePackage, error) {
+	if len(audience) == 1 {
+		if err := m.ValidateAudienceForPackage(ctx, tenantID, pkgType, sourceType, uuid.Nil, audience[0]); err != nil {
+			return nil, err
+		}
+	}
 	create := m.Client.SelfServicePackage.Create().SetName(name).SetPackageType(pkgType).SetSourceType(sourceType).SetExecutionContext(execContext).SetEnabled(enabled).
 		SetDescription(description).SetCategory(category).SetVersion(version).SetSourceURL(sourceURL).SetFilePath(filePath).
 		SetChecksumSha256(checksum).SetSilentArgs(silentArgs).SetIcon(icon)
@@ -405,6 +410,11 @@ func (m *Model) UpdateSelfServicePackageForTenant(ctx context.Context, tenantID 
 	pkg, err := m.GetSelfServicePackageForTenant(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
+	}
+	if len(audience) == 1 {
+		if err := m.ValidateAudienceForPackage(ctx, tenantID, pkgType, sourceType, id, audience[0]); err != nil {
+			return nil, err
+		}
 	}
 	update := pkg.Update().SetName(name).SetDescription(description).SetCategory(category).SetVersion(version).SetPackageType(pkgType).
 		SetSourceType(sourceType).SetSourceURL(sourceURL).SetFilePath(filePath).SetChecksumSha256(checksum).

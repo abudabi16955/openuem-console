@@ -65,12 +65,8 @@ func (w *Worker) StartDBConnectJob() error {
 			log.Println("[WARN]: could not default nickname to default site")
 		}
 
-		// Software Catalog: packages enabled before the audience decision stay visible to the whole tenant
-		if n, err := w.Model.BackfillSelfServiceAll(context.Background(), models.SelfServiceAllBackfillCutoff); err != nil {
-			log.Printf("[WARN]: could not backfill self-service audience: %v", err)
-		} else if n > 0 {
-			log.Printf("[INFO]: %d self-service packages kept visible to their whole tenant", n)
-		}
+		// Software Catalog: never fill in an audience for the administrator, only report it
+		w.reportPackagesWithoutAudience()
 
 		// Create argon2 default password for openuem admin if not exist
 		if err := w.Model.CreateDefaultAdminPassword(w.ResetOpenUEMUser); err != nil {
@@ -163,19 +159,8 @@ func (w *Worker) StartDBConnectJob() error {
 					log.Println("[WARN]: could not default nickname to default site")
 				}
 
-				// Software Catalog: packages enabled before the audience decision stay visible to the whole tenant
-				if n, err := w.Model.BackfillSelfServiceAll(context.Background(), models.SelfServiceAllBackfillCutoff); err != nil {
-					log.Printf("[WARN]: could not backfill self-service audience: %v", err)
-				} else if n > 0 {
-					log.Printf("[INFO]: %d self-service packages kept visible to their whole tenant", n)
-				}
-
-				// Software Catalog: packages enabled before the audience decision stay visible to the whole tenant
-				if n, err := w.Model.BackfillSelfServiceAll(context.Background(), models.SelfServiceAllBackfillCutoff); err != nil {
-					log.Printf("[WARN]: could not backfill self-service audience: %v", err)
-				} else if n > 0 {
-					log.Printf("[INFO]: %d self-service packages kept visible to their whole tenant", n)
-				}
+				// Software Catalog: never fill in an audience for the administrator, only report it
+				w.reportPackagesWithoutAudience()
 
 				// Create argon2 default password for openuem admin if not exist
 				if err := w.Model.CreateDefaultAdminPassword(w.ResetOpenUEMUser); err != nil {
@@ -531,4 +516,18 @@ func (w *Worker) EncryptSessionsTokens() error {
 	}
 
 	return nil
+}
+
+// reportPackagesWithoutAudience warns about enabled Software Catalog packages without a
+// self-service audience. They stay invisible to every agent until an administrator
+// decides; no audience is ever granted automatically.
+func (w *Worker) reportPackagesWithoutAudience() {
+	n, err := w.Model.CountEnabledPackagesWithoutAudience(context.Background())
+	if err != nil {
+		log.Printf("[WARN]: could not count self-service packages without audience: %v", err)
+		return
+	}
+	if n > 0 {
+		log.Printf("[WARN]: %d enabled self-service packages have no audience and are visible to nobody; choose an audience in Software > Packages", n)
+	}
 }

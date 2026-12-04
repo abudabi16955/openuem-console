@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	ent "github.com/open-uem/ent"
@@ -26,9 +25,12 @@ const (
 )
 
 var (
-	ErrPackageAudienceRequired = errors.New("a self-service audience decision is required")
-	ErrPackageRecipientsEmpty  = errors.New("at least one agent must be selected")
-	ErrPackageRecipientInvalid = errors.New("a selected agent does not belong to this tenant")
+	ErrPackageAudienceRequired    = errors.New("a self-service audience decision is required")
+	ErrPackageRecipientsEmpty     = errors.New("at least one agent must be selected")
+	ErrPackageRecipientInvalid    = errors.New("a selected agent does not belong to this tenant")
+	ErrPackageAudienceNeedsTenant = errors.New("a self-service audience cannot be set on a global package")
+	ErrPackageZIPNeedsAudience    = errors.New("ZIP packages cannot be assigned to a profile, so they need a self-service audience")
+	ErrPackageEXENeedsProfile     = errors.New("an uploaded EXE package needs an exe_install profile assignment before it can have a self-service audience")
 
 	ErrPackageWingetIDRequired  = errors.New("the Winget ID is required for Winget packages")
 	ErrPackageWingetIDInvalid   = errors.New("the Winget ID is invalid")
@@ -37,10 +39,6 @@ var (
 	ErrPackageHTTPSURLRequired  = errors.New("a valid https:// source URL is required")
 	ErrPackageUploadFileMissing = errors.New("an installation file is required for uploaded packages")
 )
-
-// SelfServiceAllBackfillCutoff separates packages that existed before the audience
-// decision was introduced from packages managed by the Software Catalog.
-var SelfServiceAllBackfillCutoff = time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)
 
 // PackageAudience is the self-service portal audience of a package.
 type PackageAudience struct {
@@ -176,10 +174,34 @@ func (m *Model) ValidatePackageRecipients(ctx context.Context, tenantID int, ids
 	return nil
 }
 
+// ValidateAudienceForPackage applies the catalog rules that depend on the package and
+// the scope it lives in. pkgID is uuid.Nil while the package is being created. An
+// audience of "nobody" is always allowed except for ZIP, which only the portal can deliver.
+func (m *Model) ValidateAudienceForPackage(ctx context.Context, tenantID int, pkgType selfservicepackage.PackageType, sourceType selfservicepackage.SourceType, pkgID uuid.UUID, audience PackageAudience) error {
+	if audience.Scope() == PackageAudienceNone {
+		if pkgType == selfservicepackage.PackageTypeZip {
+			return ErrPackageZIPNeedsAudience
+		}
+		return nil
+	}
+	if tenantID == -1 {
+		return ErrPackageAudienceNeedsTenant
+	}
+	if pkgType == selfservicepackage.PackageTypeExe && sourceType == selfservicepackage.SourceTypeUpload {
+		if pkgID == uuid.Nil || !m.UploadedEXEHasProfileAssignment(ctx, tenantID, pkgID) {
+			return ErrPackageEXENeedsProfile
+		}
+	}
+	return nil
+}
+
 // SetSelfServicePackageAudience replaces the portal audience of a package of the tenant scope.
 func (m *Model) SetSelfServicePackageAudience(ctx context.Context, tenantID int, id uuid.UUID, audience PackageAudience) (*ent.SelfServicePackage, error) {
 	pkg, err := m.GetSelfServicePackageForTenant(ctx, tenantID, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.ValidateAudienceForPackage(ctx, tenantID, pkg.PackageType, pkg.SourceType, pkg.ID, audience); err != nil {
 		return nil, err
 	}
 	if err := m.ValidatePackageRecipients(ctx, tenantID, audience.RecipientIDs); err != nil {
@@ -196,20 +218,16 @@ func applyAudience(update *ent.SelfServicePackageUpdateOne, audience PackageAudi
 	return update
 }
 
-// BackfillSelfServiceAll grandfathers the packages that were enabled before the
-// audience decision existed: they stay visible to the whole tenant. It is idempotent
-// and only touches enabled packages without any audience that were last saved before
-// the cutoff, so a deliberate "nobody" decision (which bumps updated_at) is kept.
-func (m *Model) BackfillSelfServiceAll(ctx context.Context, cutoff time.Time) (int, error) {
-	return m.Client.SelfServicePackage.Update().
+// CountEnabledPackagesWithoutAudience reports the enabled packages that nobody can see in
+// the self-service portal because no audience decision was ever made (fail-closed). It
+// only reads: the audience is never filled in on behalf of an administrator.
+func (m *Model) CountEnabledPackagesWithoutAudience(ctx context.Context) (int, error) {
+	return m.Client.SelfServicePackage.Query().
 		Where(
 			selfservicepackage.Enabled(true),
 			selfservicepackage.SelfServiceAll(false),
 			selfservicepackage.Not(selfservicepackage.HasRecipients()),
-			selfservicepackage.UpdatedAtLT(cutoff),
-		).
-		SetSelfServiceAll(true).
-		Save(ctx)
+		).Count(ctx)
 }
 
 var wingetIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
