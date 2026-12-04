@@ -137,4 +137,4 @@ require (
 
 replace github.com/open-uem/nats => github.com/abudabi16955/nats v0.0.0-20261203060936-d9b4250cbad0
 
-replace github.com/open-uem/ent => github.com/abudabi16955/ent v0.0.0-20261203060923-98599114c231
+replace github.com/open-uem/ent => github.com/abudabi16955/ent v0.0.0-20261204100359-bcedd358d4e8
