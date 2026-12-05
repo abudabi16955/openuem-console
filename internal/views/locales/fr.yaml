@@ -1614,7 +1614,7 @@ fr:
     requires_profile: "Profil requis"
     requires_profile_hint: "Un EXE téléversé s'installe via un profil. Ouvrez Profils et ajoutez-y ce paquet."
     silent_args_advanced: "Arguments avancés (facultatif)"
-    silent_args_winget_note: "L'agent ajoute déjà --silent --accept-source-agreements --accept-package-agreements --source winget. Saisissez ici uniquement des options avancées, par exemple --source msstore."
+    silent_args_winget_note: "Dans le portail libre-service, l'agent ajoute déjà --silent --accept-source-agreements --accept-package-agreements --source winget. Saisissez ici uniquement des options avancées, par exemple --source msstore. Ces arguments s'appliquent uniquement au portail libre-service ; une tâche Winget d'un profil ne les utilise pas encore."
     err_winget_id_required: "L'ID Winget est obligatoire pour les paquets Winget"
     err_winget_id_invalid: "L'ID Winget n'est pas valide, par exemple Mozilla.Firefox"
     err_winget_source: "Les paquets Winget sont installés par ID et ne peuvent pas être téléversés"

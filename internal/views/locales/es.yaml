@@ -1614,7 +1614,7 @@ es:
     requires_profile: "Requiere un perfil"
     requires_profile_hint: "Un EXE subido se instala mediante un perfil. Abra Perfiles y añada este paquete a uno."
     silent_args_advanced: "Argumentos avanzados (opcional)"
-    silent_args_winget_note: "El agente ya añade --silent --accept-source-agreements --accept-package-agreements --source winget. Introduzca aquí solo opciones avanzadas, por ejemplo --source msstore."
+    silent_args_winget_note: "En el portal de autoservicio el agente ya añade --silent --accept-source-agreements --accept-package-agreements --source winget. Introduzca aquí solo opciones avanzadas, por ejemplo --source msstore. Estos argumentos solo se aplican al portal de autoservicio; una tarea Winget de un perfil todavía no los utiliza."
     err_winget_id_required: "El ID de Winget es obligatorio para los paquetes Winget"
     err_winget_id_invalid: "El ID de Winget no es válido, por ejemplo Mozilla.Firefox"
     err_winget_source: "Los paquetes Winget se instalan por ID y no se pueden subir"

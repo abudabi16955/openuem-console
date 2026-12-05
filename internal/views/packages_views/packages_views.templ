@@ -1003,6 +1003,8 @@ templ PackageSpecFields(pkg *ent.SelfServicePackage) {
 // PackageSilentArgsField renders the installer arguments. For Winget the same field carries the
 // advanced options: the agent always adds its own silent flags and, unless the arguments name a
 // source, "--source winget", so the field is the only way to select another source such as msstore.
+// This applies to the self-service portal only: the profile winget_install task uses fixed flags and
+// ignores these arguments, and the note says so.
 templ PackageSilentArgsField(isWinget bool, value string) {
 	<div data-role="silent-section">
 		<label class="uk-form-label font-semibold text-xs dark:text-white">
@@ -1010,7 +1012,7 @@ templ PackageSilentArgsField(isWinget bool, value string) {
 			<span data-role="advanced-label" class={ templ.KV("hidden", !isWinget) }>{ i18n.T(ctx, "packages.silent_args_advanced", i18n.Default("Advanced Arguments (optional)")) }</span>
 		</label>
 		<input type="text" name="silent_args" class="uk-input font-mono text-xs" value={ value } placeholder={ silentArgsPlaceholder(isWinget) } data-placeholder-installer="/quiet /norestart" data-placeholder-winget="--source msstore" />
-		<p data-role="silent-winget-note" class={ "text-xs text-muted-foreground", templ.KV("hidden", !isWinget) }>{ i18n.T(ctx, "packages.silent_args_winget_note", i18n.Default("The agent already adds --silent --accept-source-agreements --accept-package-agreements --source winget. Enter only advanced options here, for example --source msstore.")) }</p>
+		<p data-role="silent-winget-note" class={ "text-xs text-muted-foreground", templ.KV("hidden", !isWinget) }>{ i18n.T(ctx, "packages.silent_args_winget_note", i18n.Default("In the self-service portal the agent already adds --silent --accept-source-agreements --accept-package-agreements --source winget. Enter only advanced options here, for example --source msstore. These arguments apply only to the self-service portal; a Winget task in a profile does not use them yet.")) }</p>
 	</div>
 }
 

@@ -1610,7 +1610,7 @@ no:
     requires_profile: "Krever en profil"
     requires_profile_hint: "En opplastet EXE installeres via en profil. Åpne Profiler og legg til denne pakken i en profil."
     silent_args_advanced: "Avanserte argumenter (valgfritt)"
-    silent_args_winget_note: "Agenten legger allerede til --silent --accept-source-agreements --accept-package-agreements --source winget. Skriv inn bare avanserte alternativer her, for eksempel --source msstore."
+    silent_args_winget_note: "I selvbetjeningsportalen legger agenten allerede til --silent --accept-source-agreements --accept-package-agreements --source winget. Skriv inn bare avanserte alternativer her, for eksempel --source msstore. Disse argumentene gjelder bare selvbetjeningsportalen; en Winget-oppgave i en profil bruker dem ikke ennå."
     err_winget_id_required: "Winget-ID er påkrevd for Winget-pakker"
     err_winget_id_invalid: "Winget-ID er ugyldig, for eksempel Mozilla.Firefox"
     err_winget_source: "Winget-pakker installeres med ID og kan ikke lastes opp"

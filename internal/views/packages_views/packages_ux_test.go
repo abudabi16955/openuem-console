@@ -125,6 +125,11 @@ func TestPackageFormsKeepAdvancedArgumentsVisibleForWinget(t *testing.T) {
 	require.Regexp(t, `data-role="silent-label" class="[^"]*hidden`, editWinget)
 	require.Contains(t, editWinget, "Advanced Arguments (optional)")
 	require.Contains(t, editWinget, "--silent --accept-source-agreements --accept-package-agreements --source winget")
+	noteText := editWinget[strings.Index(editWinget, `data-role="silent-winget-note"`):]
+	require.Contains(t, noteText, "apply only to the self-service portal", "the note states the portal-only scope")
+	require.Contains(t, noteText, "a Winget task in a profile does not use them yet", "the note does not promise profile support")
+	require.NotContains(t, strings.ToLower(noteText), "also applies to profile")
+	require.Contains(t, noteText, "--source msstore", "msstore is still documented for the portal")
 	require.NotRegexp(t, `data-role="silent-winget-note" class="[^"]*hidden`, editWinget, "the note is visible for Winget")
 
 	editMsi := section(`id="edit-package-modal-` + msi.ID.String() + `"`)
