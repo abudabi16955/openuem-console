@@ -255,6 +255,7 @@ func TestLocales_CatalogAudienceKeysCompleteInSevenLanguages(t *testing.T) {
 var expectedCatalogUXKeys = []string{
 	"err_exe_profile", "go_to_profiles", "profile_not_assigned",
 	"requires_profile", "requires_profile_hint", "silent_args_winget_note",
+	"err_exe_profile_create", "silent_args_advanced",
 }
 
 // The profile links, the "Requires a profile" badge and the Winget silent-arguments note

@@ -93,10 +93,11 @@ func visibleLinkedProfiles(profiles []*ent.Profile) ([]*ent.Profile, int) {
 	return profiles[:2], len(profiles) - 2
 }
 
-// packageNeedsProfile reports an uploaded EXE that no profile installs yet:
+// packageNeedsProfile reports an uploaded EXE that no profile installs yet (the same rule as
+// models.ValidateAudienceForPackage):
 // it can only reach an endpoint through a profile task.
 func packageNeedsProfile(pkg *ent.SelfServicePackage, profiles []*ent.Profile) bool {
-	return pkg.PackageType == selfservicepackage.PackageTypeExe && len(profiles) == 0
+	return pkg.PackageType == selfservicepackage.PackageTypeExe && pkg.SourceType == selfservicepackage.SourceTypeUpload && len(profiles) == 0
 }
 
 // packageAssignable reports whether the package type can be delivered by a profile.
@@ -433,9 +434,13 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 				setSectionState(form.querySelector('[data-role=file-section]'), isUpload);
 				setSectionState(form.querySelector('[data-role=https-section]'), !isUpload && !isWinget);
 				setSectionState(form.querySelector('[data-role=winget-section]'), isWinget);
-				// The silent arguments stay in the form (their value is kept) but are not offered for Winget.
-				var silent = form.querySelector('[data-role=silent-section]');
-				if (silent) { silent.classList.toggle('hidden', isWinget); }
+				// The arguments field is shared: for Winget it is relabelled as advanced options (for example --source msstore).
+				var silentLabel = form.querySelector('[data-role=silent-label]');
+				if (silentLabel) { silentLabel.classList.toggle('hidden', isWinget); }
+				var advancedLabel = form.querySelector('[data-role=advanced-label]');
+				if (advancedLabel) { advancedLabel.classList.toggle('hidden', !isWinget); }
+				var silentInput = form.querySelector('[name=silent_args]');
+				if (silentInput) { silentInput.placeholder = isWinget ? silentInput.dataset.placeholderWinget : silentInput.dataset.placeholderInstaller; }
 				var silentNote = form.querySelector('[data-role=silent-winget-note]');
 				if (silentNote) { silentNote.classList.toggle('hidden', !isWinget); }
 				// A ZIP/script package is delivered by the portal only, so "nobody" is not allowed.
@@ -449,6 +454,8 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 						if (isZip && none.checked) { none.checked = false; }
 					}
 					if (reason) { reason.classList.toggle('hidden', !isZip); }
+					var exeNote = audience.querySelector('[data-role=exe-create-note]');
+					if (exeNote) { exeNote.classList.toggle('hidden', type.value !== 'exe'); }
 					toggleAudience(audience);
 				}
 			}
@@ -685,7 +692,7 @@ templ NewPackageModal(catalog CatalogData, commonInfo *partials.CommonInfo) {
 
 					@PackageSpecFields(nil)
 					@PackageSilentArgsField(false, "")
-					@PackageAudienceFields("", map[string]bool{}, catalog.Agents, false)
+					@PackageAudienceFields("", map[string]bool{}, catalog.Agents, false, true)
 					<div class="flex items-center gap-2 pt-2">
 						<label class="flex items-center gap-2 text-sm cursor-pointer dark:text-white">
 							<input type="checkbox" name="enabled" class="uk-checkbox" checked />
@@ -815,7 +822,7 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, catalog CatalogData, commonI
 
 					@PackageSpecFields(pkg)
 					@PackageSilentArgsField(pkg.PackageType == selfservicepackage.PackageTypeWinget, pkg.SilentArgs)
-					@PackageAudienceFields(packageAudienceScope(pkg), packageRecipientSet(pkg), catalog.Agents, pkg.PackageType == selfservicepackage.PackageTypeZip)
+					@PackageAudienceFields(packageAudienceScope(pkg), packageRecipientSet(pkg), catalog.Agents, pkg.PackageType == selfservicepackage.PackageTypeZip, false)
 					<div class="flex items-center gap-2 pt-2">
 						<label class="flex items-center gap-2 text-sm cursor-pointer dark:text-white">
 							<input type="checkbox" name="enabled" class="uk-checkbox" checked?={ pkg.Enabled } />
@@ -993,15 +1000,25 @@ templ PackageSpecFields(pkg *ent.SelfServicePackage) {
 	</div>
 }
 
+// PackageSilentArgsField renders the installer arguments. For Winget the same field carries the
+// advanced options: the agent always adds its own silent flags and, unless the arguments name a
+// source, "--source winget", so the field is the only way to select another source such as msstore.
 templ PackageSilentArgsField(isWinget bool, value string) {
-	<div>
-		<div data-role="silent-section" class={ templ.KV("hidden", isWinget) }>
-			<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.silent_args", i18n.Default("Silent Arguments")) }</label>
-			<input type="text" name="silent_args" class="uk-input font-mono text-xs" value={ value } placeholder="/quiet /norestart" />
-		</div>
-		// Winget has no custom silent arguments: the agent always uses its default silent flags.
-		<p data-role="silent-winget-note" class={ "text-xs text-muted-foreground", templ.KV("hidden", !isWinget) }>{ i18n.T(ctx, "packages.silent_args_winget_note", i18n.Default("Winget packages are installed with the agent's default silent flags, so no silent arguments are needed.")) }</p>
+	<div data-role="silent-section">
+		<label class="uk-form-label font-semibold text-xs dark:text-white">
+			<span data-role="silent-label" class={ templ.KV("hidden", isWinget) }>{ i18n.T(ctx, "packages.silent_args", i18n.Default("Silent Arguments")) }</span>
+			<span data-role="advanced-label" class={ templ.KV("hidden", !isWinget) }>{ i18n.T(ctx, "packages.silent_args_advanced", i18n.Default("Advanced Arguments (optional)")) }</span>
+		</label>
+		<input type="text" name="silent_args" class="uk-input font-mono text-xs" value={ value } placeholder={ silentArgsPlaceholder(isWinget) } data-placeholder-installer="/quiet /norestart" data-placeholder-winget="--source msstore" />
+		<p data-role="silent-winget-note" class={ "text-xs text-muted-foreground", templ.KV("hidden", !isWinget) }>{ i18n.T(ctx, "packages.silent_args_winget_note", i18n.Default("The agent already adds --silent --accept-source-agreements --accept-package-agreements --source winget. Enter only advanced options here, for example --source msstore.")) }</p>
 	</div>
+}
+
+func silentArgsPlaceholder(isWinget bool) string {
+	if isWinget {
+		return "--source msstore"
+	}
+	return "/quiet /norestart"
 }
 
 func sourceURLFor(sourceURL string, isWinget bool) string {
@@ -1018,10 +1035,10 @@ func wingetIDFor(sourceURL string, isWinget bool) string {
 	return sourceURL
 }
 
-// PackageAudienceFields renders the explicit audience decision. A ZIP/script package cannot
+// PackageAudienceFields renders the explicit audience decision (creating: the add form). A ZIP/script package cannot
 // be assigned to a profile, so the portal is its only delivery channel and "nobody" is
 // disabled with a visible reason (the server rejects it as well).
-templ PackageAudienceFields(scope string, selected map[string]bool, agents []*ent.Agent, zip bool) {
+templ PackageAudienceFields(scope string, selected map[string]bool, agents []*ent.Agent, zip bool, creating bool) {
 	<div data-audience class="flex flex-col gap-2 border border-border rounded p-3">
 		<span class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.audience_title", i18n.Default("Self-service portal audience")) } <span class="text-red-500">*</span></span>
 		<p class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.audience_help", i18n.Default("Choose who sees this package in the self-service portal. Profile assignment is independent.")) }</p>
@@ -1049,6 +1066,10 @@ templ PackageAudienceFields(scope string, selected map[string]bool, agents []*en
 			<input type="radio" name="self_service_scope" value="none" class="uk-radio" checked?={ scope == "none" && !zip } disabled?={ zip } onchange="toggleAudience(this.closest('[data-audience]'))" />
 			<span>{ i18n.T(ctx, "packages.audience_none", i18n.Default("Nobody (not in the portal)")) }</span>
 		</label>
+		if creating {
+			// The package does not exist yet, so an uploaded EXE cannot be assigned to a profile from this form.
+			<p data-role="exe-create-note" class="hidden text-xs text-muted-foreground">{ i18n.T(ctx, "packages.err_exe_profile_create", i18n.Default("An uploaded EXE is delivered through a profile. Save this package with audience 'Nobody' first, then open Profiles and add it to a profile.")) }</p>
+		}
 		<p data-role="zip-audience-reason" class={ "text-xs text-red-600 dark:text-red-400", templ.KV("hidden", !zip) }>{ i18n.T(ctx, "packages.audience_zip_required", i18n.Default("ZIP/script packages cannot be assigned to a profile, so they must be offered to all or selected agents.")) }</p>
 	</div>
 }
@@ -1064,7 +1085,7 @@ templ PackageAudienceModal(pkg *ent.SelfServicePackage, catalog CatalogData, com
 				</div>
 				<div class="uk-modal-body flex flex-col gap-4 max-h-[70vh] overflow-y-auto">
 					<div id={ errorID } role="alert" aria-live="polite"></div>
-					@PackageAudienceFields(packageAudienceScope(pkg), packageRecipientSet(pkg), catalog.Agents, pkg.PackageType == selfservicepackage.PackageTypeZip)
+					@PackageAudienceFields(packageAudienceScope(pkg), packageRecipientSet(pkg), catalog.Agents, pkg.PackageType == selfservicepackage.PackageTypeZip, false)
 					if !pkg.Enabled {
 						<p class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.audience_disabled", i18n.Default("This package is disabled, so it is not offered until you enable it.")) }</p>
 					}

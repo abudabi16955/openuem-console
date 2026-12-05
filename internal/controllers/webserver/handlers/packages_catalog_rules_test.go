@@ -77,7 +77,13 @@ func TestPackages_UploadedEXEAudienceNeedsProfile(t *testing.T) {
 			}
 			rec := f.postMultipart(t, "/packages/new", form, "setup.exe", f.h.SavePackage)
 			assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"), scope)
-			assert.Contains(t, rec.Body.String(), "delivered through a profile", scope)
+			body := rec.Body.String()
+			assert.Contains(t, body, "delivered through a profile", scope)
+			// The package has no row yet: the instruction must be doable from the create form.
+			assert.Contains(t, body, "Save this package with audience &#39;Nobody&#39; first", scope)
+			assert.NotContains(t, body, "row", scope)
+			assert.NotContains(t, body, "Assign to profile", scope)
+			assert.NotContains(t, body, "Go to Profiles", scope, "leaving the create form would lose the upload")
 			assert.Zero(t, count(), "nothing may be stored")
 		}
 	})
@@ -95,6 +101,8 @@ func TestPackages_UploadedEXEAudienceNeedsProfile(t *testing.T) {
 		rec = f.post(t, path, url.Values{"self_service_scope": {"all"}}, f.h.SetPackageSelfService, pkg.ID.String())
 		assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"))
 		assert.Contains(t, rec.Body.String(), "delivered through a profile")
+		assert.Contains(t, rec.Body.String(), "on this package&#39;s row", "an existing package does have a row")
+		assert.Contains(t, rec.Body.String(), ">Go to Profiles</a>")
 		assert.False(t, f.model.Client.SelfServicePackage.GetX(t.Context(), pkg.ID).SelfServiceAll)
 
 		// Same through the edit form (the update path used to skip the check).

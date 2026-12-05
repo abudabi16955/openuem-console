@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bytes"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -65,15 +67,23 @@ func TestPackages_DeleteReportsTheRealReason(t *testing.T) {
 		link := filepath.Join(dir, "link.msi")
 		require.NoError(t, os.Symlink(target, link))
 		id := f.uploadedPackage(t, "Linked", link, selfservicepackage.PackageTypeMsi)
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
 		rec := f.post(t, deleteURL(id), url.Values{}, f.h.DeletePackage, id.String())
+		log.SetOutput(os.Stderr)
 		assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"))
-		assert.Contains(t, rec.Body.String(), "Could not delete package: package file is not a regular file")
+		body := rec.Body.String()
+		assert.Contains(t, body, "Could not delete package")
+		assert.NotContains(t, body, "not a regular file", "the cause stays in the server log")
+		assert.NotContains(t, body, dir, "no filesystem path is shown to the user")
+		assert.Contains(t, logged.String(), "package file is not a regular file", "the full error is logged")
 		assert.FileExists(t, target)
 		assert.Equal(t, 1, count())
 	})
 }
 
-func TestPackages_EXENeedsProfileMessageLinksToProfiles(t *testing.T) {
+func TestPackages_EXECreateMessageIsActionable(t *testing.T) {
 	f := newCatalogFormFixture(t, "package-exe-message")
 	form := url.Values{
 		"name": {"Setup"}, "package_type": {"exe"}, "source_type": {"upload"},
@@ -83,7 +93,8 @@ func TestPackages_EXENeedsProfileMessageLinksToProfiles(t *testing.T) {
 	body := rec.Body.String()
 	assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"))
 	assert.Contains(t, body, "delivered through a profile")
-	assert.Contains(t, body, `<a href="/tenant/1/profiles"`)
-	assert.Contains(t, body, ">Go to Profiles</a>")
+	assert.Contains(t, body, "Save this package with audience &#39;Nobody&#39; first")
+	assert.NotContains(t, body, "row", "a package that is not saved yet has no row")
+	assert.NotContains(t, body, "<a href", "no link: leaving the create form would lose the upload")
 	assert.NotContains(t, body, "exe_install", "the internal task type is never shown")
 }

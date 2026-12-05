@@ -316,7 +316,7 @@ func (h *Handler) SetPackageSelfService(c echo.Context) error {
 			return h.renderPackageModalError(c, target, i18n.T(c.Request().Context(), "packages.not_found", i18n.Default("Package not found")))
 		}
 		if isAudienceError(err) {
-			return h.renderPackageCatalogError(c, commonInfo, target, err)
+			return h.renderPackageCatalogError(c, commonInfo, target, err, false)
 		}
 		return h.renderPackageModalError(c, target, i18n.T(c.Request().Context(), "packages.self_service_failed", i18n.Default("Could not change the self-service audience")))
 	}
@@ -325,18 +325,21 @@ func (h *Handler) SetPackageSelfService(c echo.Context) error {
 	return c.String(http.StatusOK, "")
 }
 
-// renderPackageCatalogError renders a catalog validation error. An EXE package
-// that still needs a profile also gets a link to the profiles page, so the
-// administrator can fix it without searching the menu.
-func (h *Handler) renderPackageCatalogError(c echo.Context, commonInfo *partials.CommonInfo, target string, err error) error {
-	message := h.packageErrorMessage(c, err)
+// renderPackageCatalogError renders a catalog validation error. An existing EXE
+// package that still needs a profile also gets a link to the profiles page, so the
+// administrator can fix it without searching the menu. While creating there is no
+// package row yet, so the message tells to save it with audience "Nobody" first.
+func (h *Handler) renderPackageCatalogError(c echo.Context, commonInfo *partials.CommonInfo, target string, err error, creating bool) error {
+	ctx := c.Request().Context()
 	if errors.Is(err, models.ErrPackageEXENeedsProfile) {
-		ctx := c.Request().Context()
-		return h.renderPackageModalErrorWithLink(c, target, message,
+		if creating {
+			return h.renderPackageModalError(c, target, i18n.T(ctx, "packages.err_exe_profile_create", i18n.Default("An uploaded EXE is delivered through a profile. Save this package with audience 'Nobody' first, then open Profiles and add it to a profile.")))
+		}
+		return h.renderPackageModalErrorWithLink(c, target, h.packageErrorMessage(c, err),
 			partials.GetNavigationUrl(commonInfo, "/profiles"),
 			i18n.T(ctx, "packages.go_to_profiles", i18n.Default("Go to Profiles")))
 	}
-	return h.renderPackageModalError(c, target, message)
+	return h.renderPackageModalError(c, target, h.packageErrorMessage(c, err))
 }
 
 func (h *Handler) renderPackageModalError(c echo.Context, target string, message string) error {
@@ -424,10 +427,10 @@ func (h *Handler) SavePackage(c echo.Context) error {
 	}
 	uploaded, uploadErr := c.FormFile("file")
 	if err := models.ValidatePackageSpec(pkgType, sourceType, sourceURL, uploadErr == nil && uploaded != nil); err != nil {
-		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err, true)
 	}
 	if err := h.Model.ValidateAudienceForPackage(c.Request().Context(), tenantID, pkgType, sourceType, uuid.Nil, audience); err != nil {
-		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err, true)
 	}
 
 	filePath := ""
@@ -529,7 +532,7 @@ func (h *Handler) SavePackage(c echo.Context) error {
 	)
 	if err != nil {
 		if isAudienceError(err) {
-			return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
+			return h.renderPackageCatalogError(c, commonInfo, errorTarget, err, true)
 		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not create package: %v", err))
 	}
@@ -616,10 +619,10 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	replacement, replacementErr := c.FormFile("file")
 	hasFile := (replacementErr == nil && replacement != nil) || existingPkg.FilePath != ""
 	if err := models.ValidatePackageSpec(pkgType, sourceType, sourceURL, hasFile); err != nil {
-		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err, false)
 	}
 	if err := h.Model.ValidateAudienceForPackage(c.Request().Context(), tenantID, pkgType, sourceType, pkgID, audience); err != nil {
-		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err, false)
 	}
 
 	filePath := existingPkg.FilePath
@@ -728,7 +731,7 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	)
 	if err != nil {
 		if isAudienceError(err) {
-			return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
+			return h.renderPackageCatalogError(c, commonInfo, errorTarget, err, false)
 		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not update package: %v", err))
 	}
@@ -784,7 +787,8 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 		case ent.IsNotFound(err):
 			return h.renderPackageModalError(c, errorTarget, i18n.T(ctx, "packages.not_found", i18n.Default("Package not found")))
 		}
-		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("%s: %v", i18n.T(ctx, "packages.delete_failed", i18n.Default("Could not delete package")), err))
+		// The cause (paths, drivers) stays in the server log above; the user only gets the category.
+		return h.renderPackageModalError(c, errorTarget, i18n.T(ctx, "packages.delete_failed", i18n.Default("Could not delete package")))
 	}
 	h.notifySelfServiceUpdate("delete", pkgID.String())
 

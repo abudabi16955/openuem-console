@@ -98,10 +98,10 @@ func TestPackagesExeWithoutProfileShowsRequiresProfileBadge(t *testing.T) {
 	require.NotContains(t, rowFor(t, html, "AssignedExe"), "Requires a profile")
 }
 
-func TestPackageFormsHideSilentArgumentsForWinget(t *testing.T) {
+func TestPackageFormsKeepAdvancedArgumentsVisibleForWinget(t *testing.T) {
 	winget := uxPackage("WingetPkg", selfservicepackage.PackageTypeWinget)
 	winget.SourceURL = "Mozilla.Firefox"
-	winget.SilentArgs = "/stale"
+	winget.SilentArgs = "--source msstore"
 	msi := uxPackage("MsiPkg", selfservicepackage.PackageTypeMsi)
 	msi.SilentArgs = "/quiet"
 	html := renderCatalogFor(t, &partials.CommonInfo{TenantID: "-1", SiteID: "-1"}, []*ent.SelfServicePackage{winget, msi}, nil)
@@ -112,18 +112,38 @@ func TestPackageFormsHideSilentArgumentsForWinget(t *testing.T) {
 		rest := html[idx:]
 		start := strings.Index(rest, `data-role="silent-section"`)
 		require.Greater(t, start, 0)
-		end := strings.Index(rest[start:], `data-role="silent-winget-note"`)
-		return rest[start : start+end+200]
+		end := strings.Index(rest[start:], `</div>`)
+		return rest[start : start+end]
 	}
 	editWinget := section(`id="edit-package-modal-` + winget.ID.String() + `"`)
-	require.Contains(t, editWinget, `class="hidden"`, "silent arguments are hidden for Winget")
-	require.Contains(t, editWinget, "default silent flags")
-	editMsi := section(`id="edit-package-modal-` + msi.ID.String() + `"`)
-	require.NotContains(t, strings.SplitN(editMsi, `data-role="silent-winget-note"`, 2)[0], `class="hidden"`)
-	require.Contains(t, editMsi, `name="silent_args"`)
+	require.NotContains(t, editWinget, `data-role="silent-section" class=`, "the field itself is never hidden")
+	require.Contains(t, editWinget, `name="silent_args"`)
+	require.Contains(t, editWinget, `value="--source msstore"`, "the stored arguments are kept and editable")
+	require.Contains(t, editWinget, `placeholder="--source msstore"`)
+	require.Regexp(t, `data-role="advanced-label" class="[^"]*"`, editWinget)
+	require.NotRegexp(t, `data-role="advanced-label" class="[^"]*hidden`, editWinget, "advanced label visible for Winget")
+	require.Regexp(t, `data-role="silent-label" class="[^"]*hidden`, editWinget)
+	require.Contains(t, editWinget, "Advanced Arguments (optional)")
+	require.Contains(t, editWinget, "--silent --accept-source-agreements --accept-package-agreements --source winget")
+	require.NotRegexp(t, `data-role="silent-winget-note" class="[^"]*hidden`, editWinget, "the note is visible for Winget")
 
-	// The type switch must toggle the section for the add and edit forms alike.
-	require.Contains(t, html, "[data-role=silent-section]")
+	editMsi := section(`id="edit-package-modal-` + msi.ID.String() + `"`)
+	require.Contains(t, editMsi, `name="silent_args"`)
+	require.Contains(t, editMsi, `placeholder="/quiet /norestart"`)
+	require.Regexp(t, `data-role="advanced-label" class="[^"]*hidden`, editMsi)
+	require.NotRegexp(t, `data-role="silent-label" class="[^"]*hidden`, editMsi)
+	require.Regexp(t, `data-role="silent-winget-note" class="[^"]*hidden`, editMsi)
+
+	// The type switch relabels the shared field for the add and edit forms alike.
+	require.Contains(t, html, "[data-role=advanced-label]")
+	require.NotContains(t, html, "silent.classList.toggle('hidden', isWinget)")
+}
+
+func TestPackageCreateFormExplainsEXEAudience(t *testing.T) {
+	html := renderCatalogFor(t, &partials.CommonInfo{TenantID: "-1", SiteID: "-1"}, []*ent.SelfServicePackage{uxPackage("AnyExe", selfservicepackage.PackageTypeExe)}, nil)
+	require.Equal(t, 1, strings.Count(html, `data-role="exe-create-note"`), "only the add form has the note: edit forms have a row")
+	require.Contains(t, html, "Save this package with audience &#39;Nobody&#39; first")
+	require.Contains(t, html, "[data-role=exe-create-note]", "the type switch shows it for EXE")
 }
 
 func TestPackageModalErrorWithLink(t *testing.T) {
