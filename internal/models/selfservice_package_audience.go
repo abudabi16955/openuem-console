@@ -30,7 +30,7 @@ var (
 	ErrPackageRecipientInvalid    = errors.New("a selected agent does not belong to this tenant")
 	ErrPackageAudienceNeedsTenant = errors.New("a self-service audience cannot be set on a global package")
 	ErrPackageZIPNeedsAudience    = errors.New("ZIP packages cannot be assigned to a profile, so they need a self-service audience")
-	ErrPackageEXENeedsProfile     = errors.New("an uploaded EXE package needs an exe_install profile assignment before it can have a self-service audience")
+	ErrPackageEXENeedsProfile     = errors.New("an uploaded EXE package must be assigned to a profile before it can have a self-service audience")
 
 	ErrPackageWingetIDRequired  = errors.New("the Winget ID is required for Winget packages")
 	ErrPackageWingetIDInvalid   = errors.New("the Winget ID is invalid")
