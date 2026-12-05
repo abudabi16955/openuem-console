@@ -251,3 +251,24 @@ func TestLocales_CatalogAudienceKeysCompleteInSevenLanguages(t *testing.T) {
 		})
 	}
 }
+
+var expectedCatalogUXKeys = []string{
+	"err_exe_profile", "go_to_profiles", "profile_not_assigned",
+	"requires_profile", "requires_profile_hint", "silent_args_winget_note",
+}
+
+// The profile links, the "Requires a profile" badge and the Winget silent-arguments note
+// must exist in all seven languages, and the EXE message must not leak the task type.
+func TestLocales_CatalogUXKeysCompleteInSevenLanguages(t *testing.T) {
+	for _, loc := range []string{"en", "ca", "de", "es", "fr", "no", "pt"} {
+		t.Run(loc, func(t *testing.T) {
+			pkgs := packagesSection(t, loc)
+			for _, key := range expectedCatalogUXKeys {
+				val, ok := pkgs[key].(string)
+				assert.True(t, ok, "missing key packages.%s in %s.yaml", key, loc)
+				assert.NotEmpty(t, val, "empty packages.%s in %s.yaml", key, loc)
+				assert.NotContains(t, val, "exe_install", "packages.%s in %s.yaml shows the internal task type", key, loc)
+			}
+		})
+	}
+}

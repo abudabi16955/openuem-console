@@ -80,6 +80,25 @@ func linkedProfileNames(profiles []*ent.Profile) string {
 	return strings.Join(names, ", ")
 }
 
+// maxLinkedProfilesShown is how many profile names the Profile column lists
+// before it collapses the rest into "+N" (the full list stays in the tooltip).
+const maxLinkedProfilesShown = 3
+
+// visibleLinkedProfiles returns the profiles listed in the Profile column and
+// how many are collapsed: up to 3 are all shown, more than 3 show the first 2.
+func visibleLinkedProfiles(profiles []*ent.Profile) ([]*ent.Profile, int) {
+	if len(profiles) <= maxLinkedProfilesShown {
+		return profiles, 0
+	}
+	return profiles[:2], len(profiles) - 2
+}
+
+// packageNeedsProfile reports an uploaded EXE that no profile installs yet:
+// it can only reach an endpoint through a profile task.
+func packageNeedsProfile(pkg *ent.SelfServicePackage, profiles []*ent.Profile) bool {
+	return pkg.PackageType == selfservicepackage.PackageTypeExe && len(profiles) == 0
+}
+
 // packageAssignable reports whether the package type can be delivered by a profile.
 func packageAssignable(pkg *ent.SelfServicePackage) bool {
 	return pkg.PackageType != selfservicepackage.PackageTypeZip
@@ -202,7 +221,7 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 										<th class="w-28">{ i18n.T(ctx, "packages.execution_context", i18n.Default("Context")) }</th>
 										<th class="w-28">{ i18n.T(ctx, "packages.status", i18n.Default("Status")) }</th>
 										<th class="w-28">{ i18n.T(ctx, "packages.self_service", i18n.Default("Self-service")) }</th>
-										<th class="w-28">{ i18n.T(ctx, "packages.profiles", i18n.Default("Profile")) }</th>
+										<th class="w-40">{ i18n.T(ctx, "packages.profiles", i18n.Default("Profile")) }</th>
 										<th class="w-40 text-right">{ i18n.T(ctx, "Actions", i18n.Default("Actions")) }</th>
 									</tr>
 								</thead>
@@ -299,12 +318,8 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 															<span class="text-muted-foreground">{ i18n.T(ctx, "packages.self_service_none", i18n.Default("No")) }</span>
 													}
 												</td>
-												<td class="w-28 !align-middle text-xs">
-													if len(linkedProfiles[pkg.ID]) > 0 {
-														<span class="uk-badge uk-badge-secondary text-xs" title={ linkedProfileNames(linkedProfiles[pkg.ID]) }>{ strconv.Itoa(len(linkedProfiles[pkg.ID])) }</span>
-													} else {
-														<span class="text-muted-foreground">—</span>
-													}
+												<td class="w-40 !align-middle text-xs">
+													@PackageProfilesCell(pkg, linkedProfiles[pkg.ID], commonInfo)
 												</td>
 												<td class="w-40 !align-middle text-right">
 													<div class="flex flex-wrap items-center justify-end gap-2">
@@ -418,6 +433,11 @@ templ Packages(c echo.Context, p partials.PaginationAndSort, f filters.SelfServi
 				setSectionState(form.querySelector('[data-role=file-section]'), isUpload);
 				setSectionState(form.querySelector('[data-role=https-section]'), !isUpload && !isWinget);
 				setSectionState(form.querySelector('[data-role=winget-section]'), isWinget);
+				// The silent arguments stay in the form (their value is kept) but are not offered for Winget.
+				var silent = form.querySelector('[data-role=silent-section]');
+				if (silent) { silent.classList.toggle('hidden', isWinget); }
+				var silentNote = form.querySelector('[data-role=silent-winget-note]');
+				if (silentNote) { silentNote.classList.toggle('hidden', !isWinget); }
 				// A ZIP/script package is delivered by the portal only, so "nobody" is not allowed.
 				var audience = form.querySelector('[data-audience]');
 				if (audience) {
@@ -516,12 +536,60 @@ templ PackagesIndex(title string, cmp templ.Component, commonInfo *partials.Comm
 	}
 }
 
+templ PackageProfilesCell(pkg *ent.SelfServicePackage, profiles []*ent.Profile, commonInfo *partials.CommonInfo) {
+	{{ shown, hidden := visibleLinkedProfiles(profiles) }}
+	if len(profiles) == 0 {
+		<span class="text-muted-foreground">{ i18n.T(ctx, "packages.profile_not_assigned", i18n.Default("Not assigned")) }</span>
+		if packageNeedsProfile(pkg, profiles) {
+			<a
+				href={ templ.URL(partials.GetNavigationUrl(commonInfo, "/profiles")) }
+				hx-get={ string(templ.URL(partials.GetNavigationUrl(commonInfo, "/profiles"))) }
+				hx-push-url="true"
+				hx-target="#main"
+				hx-swap="outerHTML"
+				title={ i18n.T(ctx, "packages.requires_profile_hint", i18n.Default("An uploaded EXE is installed through a profile. Open Profiles and add this package to one.")) }
+				class="uk-badge uk-badge-secondary text-xs mt-1 block w-fit"
+			>{ i18n.T(ctx, "packages.requires_profile", i18n.Default("Requires a profile")) }</a>
+		}
+	} else {
+		<span class="flex flex-wrap items-center gap-x-1" title={ linkedProfileNames(profiles) }>
+			for i, profile := range shown {
+				<a
+					href={ templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/profiles/%d", profile.ID))) }
+					hx-get={ string(templ.URL(partials.GetNavigationUrl(commonInfo, fmt.Sprintf("/profiles/%d", profile.ID)))) }
+					hx-push-url="true"
+					hx-target="#main"
+					hx-swap="outerHTML"
+					class="underline"
+				>{ profile.Name }</a>
+				if i < len(shown)-1 || hidden > 0 {
+					<span class="text-muted-foreground">,</span>
+				}
+			}
+			if hidden > 0 {
+				<span class="text-muted-foreground font-semibold">{ fmt.Sprintf("+%d", hidden) }</span>
+			}
+		</span>
+	}
+}
+
 templ PackageModalError(message string) {
+	@PackageModalErrorWithLink(message, "", "")
+}
+
+// PackageModalErrorWithLink is PackageModalError plus an optional link (for example to
+// the page that fixes the problem). The message and the label are always escaped text.
+templ PackageModalErrorWithLink(message string, linkURL string, linkLabel string) {
 	if message != "" {
 		<div class="uk-alert uk-alert-danger uk-animation-fade text-xs p-3 my-2 rounded flex items-center justify-between gap-2 border border-red-300 bg-red-50 text-red-800 dark:bg-red-950/60 dark:border-red-800 dark:text-red-200" uk-alert>
 			<div class="flex items-center gap-2">
 				<uk-icon icon="triangle-alert" custom-class="h-4 w-4 text-red-600 dark:text-red-400 flex-shrink-0" uk-cloak></uk-icon>
-				<span class="font-medium">{ message }</span>
+				<span class="font-medium">
+					{ message }
+					if linkURL != "" && linkLabel != "" {
+						<a href={ templ.URL(linkURL) } class="underline font-semibold ml-1">{ linkLabel }</a>
+					}
+				</span>
 			</div>
 			<a class="uk-alert-close text-red-600 dark:text-red-400 hover:opacity-80" uk-close></a>
 		</div>
@@ -616,10 +684,7 @@ templ NewPackageModal(catalog CatalogData, commonInfo *partials.CommonInfo) {
 					</div>
 
 					@PackageSpecFields(nil)
-					<div>
-						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.silent_args", i18n.Default("Silent Arguments")) }</label>
-						<input type="text" name="silent_args" class="uk-input font-mono text-xs" placeholder="/quiet /norestart" />
-					</div>
+					@PackageSilentArgsField(false, "")
 					@PackageAudienceFields("", map[string]bool{}, catalog.Agents, false)
 					<div class="flex items-center gap-2 pt-2">
 						<label class="flex items-center gap-2 text-sm cursor-pointer dark:text-white">
@@ -749,10 +814,7 @@ templ EditPackageModal(pkg *ent.SelfServicePackage, catalog CatalogData, commonI
 					</div>
 
 					@PackageSpecFields(pkg)
-					<div>
-						<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.silent_args", i18n.Default("Silent Arguments")) }</label>
-						<input type="text" name="silent_args" class="uk-input font-mono text-xs" value={ pkg.SilentArgs } placeholder="/quiet /norestart" />
-					</div>
+					@PackageSilentArgsField(pkg.PackageType == selfservicepackage.PackageTypeWinget, pkg.SilentArgs)
 					@PackageAudienceFields(packageAudienceScope(pkg), packageRecipientSet(pkg), catalog.Agents, pkg.PackageType == selfservicepackage.PackageTypeZip)
 					<div class="flex items-center gap-2 pt-2">
 						<label class="flex items-center gap-2 text-sm cursor-pointer dark:text-white">
@@ -928,6 +990,17 @@ templ PackageSpecFields(pkg *ent.SelfServicePackage) {
 		<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.winget_id", i18n.Default("Winget ID")) } <span class="text-red-500">*</span></label>
 		<input type="text" name="source_url" class="uk-input font-mono" value={ wingetIDFor(sourceURL, isWinget) } placeholder="Mozilla.Firefox" disabled?={ !isWinget } />
 		<span class="text-xs text-muted-foreground">{ i18n.T(ctx, "packages.winget_id_help", i18n.Default("The package is installed from the Winget repository by its ID.")) }</span>
+	</div>
+}
+
+templ PackageSilentArgsField(isWinget bool, value string) {
+	<div>
+		<div data-role="silent-section" class={ templ.KV("hidden", isWinget) }>
+			<label class="uk-form-label font-semibold text-xs dark:text-white">{ i18n.T(ctx, "packages.silent_args", i18n.Default("Silent Arguments")) }</label>
+			<input type="text" name="silent_args" class="uk-input font-mono text-xs" value={ value } placeholder="/quiet /norestart" />
+		</div>
+		// Winget has no custom silent arguments: the agent always uses its default silent flags.
+		<p data-role="silent-winget-note" class={ "text-xs text-muted-foreground", templ.KV("hidden", !isWinget) }>{ i18n.T(ctx, "packages.silent_args_winget_note", i18n.Default("Winget packages are installed with the agent's default silent flags, so no silent arguments are needed.")) }</p>
 	</div>
 }
 

@@ -361,3 +361,42 @@ func TestUploadedEXEProfileAssignmentAndEdit(t *testing.T) {
 	require.ErrorIs(t, model.CloneTask(created.ID, "Cross tenant", profileB.ID, 1), ErrPackageAssignmentUnsupported)
 	require.Equal(t, 1, client.Task.Query().CountX(ctx))
 }
+
+// A record whose managed file is already gone (for example removed by hand) must
+// still be deletable, otherwise the catalog row can never be cleaned up.
+func TestDeleteSelfServicePackageSucceedsWhenManagedFileIsMissing(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:missing-file-packages?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	managed := t.TempDir()
+
+	missing := filepath.Join(managed, "gone.msi")
+	pkgID := uuid.MustParse(createTenantPackage(t, &model, tenant.ID, "Gone", missing, selfservicepackage.PackageTypeMsi))
+	profiles, err := model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, pkgID, managed)
+	require.NoError(t, err)
+	require.Empty(t, profiles)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenant.ID, pkgID)
+	require.Error(t, err, "the record must be removed")
+
+	// An existing file outside the managed directory is still rejected and left alone.
+	outside := filepath.Join(t.TempDir(), "outside.msi")
+	require.NoError(t, os.WriteFile(outside, []byte("outside"), 0o600))
+	outsideID := uuid.MustParse(createTenantPackage(t, &model, tenant.ID, "Outside", outside, selfservicepackage.PackageTypeMsi))
+	_, err = model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, outsideID, managed)
+	require.Error(t, err)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenant.ID, outsideID)
+	require.NoError(t, err, "the record must be kept")
+	require.FileExists(t, outside)
+
+	// A symlink is still rejected when the file is present.
+	target := filepath.Join(managed, "target.msi")
+	require.NoError(t, os.WriteFile(target, []byte("x"), 0o600))
+	link := filepath.Join(managed, "link.msi")
+	require.NoError(t, os.Symlink(target, link))
+	linkID := uuid.MustParse(createTenantPackage(t, &model, tenant.ID, "Link", link, selfservicepackage.PackageTypeMsi))
+	_, err = model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, linkID, managed)
+	require.ErrorContains(t, err, "not a regular file")
+	require.FileExists(t, target)
+}

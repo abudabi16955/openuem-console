@@ -77,7 +77,7 @@ func TestPackages_UploadedEXEAudienceNeedsProfile(t *testing.T) {
 			}
 			rec := f.postMultipart(t, "/packages/new", form, "setup.exe", f.h.SavePackage)
 			assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"), scope)
-			assert.Contains(t, rec.Body.String(), "Assign this EXE package to a profile", scope)
+			assert.Contains(t, rec.Body.String(), "delivered through a profile", scope)
 			assert.Zero(t, count(), "nothing may be stored")
 		}
 	})
@@ -94,7 +94,7 @@ func TestPackages_UploadedEXEAudienceNeedsProfile(t *testing.T) {
 
 		rec = f.post(t, path, url.Values{"self_service_scope": {"all"}}, f.h.SetPackageSelfService, pkg.ID.String())
 		assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"))
-		assert.Contains(t, rec.Body.String(), "Assign this EXE package to a profile")
+		assert.Contains(t, rec.Body.String(), "delivered through a profile")
 		assert.False(t, f.model.Client.SelfServicePackage.GetX(t.Context(), pkg.ID).SelfServiceAll)
 
 		// Same through the edit form (the update path used to skip the check).
@@ -104,7 +104,7 @@ func TestPackages_UploadedEXEAudienceNeedsProfile(t *testing.T) {
 		}
 		rec = f.post(t, "/packages/edit/"+pkg.ID.String(), edit, f.h.UpdatePackage, pkg.ID.String())
 		assert.Equal(t, "error", rec.Header().Get("X-Package-Validation"))
-		assert.Contains(t, rec.Body.String(), "Assign this EXE package to a profile")
+		assert.Contains(t, rec.Body.String(), "delivered through a profile")
 		assert.False(t, f.model.Client.SelfServicePackage.GetX(t.Context(), pkg.ID).SelfServiceAll)
 
 		profile := f.model.Client.Profile.Create().SetName("EXE profile").SetApplyToAll(true).AddTenantIDs(f.tenant).SaveX(t.Context())

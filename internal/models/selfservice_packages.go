@@ -727,13 +727,23 @@ func (m *Model) DeleteSelfServicePackageForTenant(ctx context.Context, tenantID 
 	var quarantined string
 	var canonicalPath string
 	if pkg.FilePath != "" {
+		// A package file that is already gone must not block the deletion of its
+		// record. Only "does not exist" is tolerated: a symlink, a path outside
+		// the managed directory or any other error on an existing file still fails.
 		path, err := CanonicalManagedPackageFile(managedDir, pkg.FilePath)
-		if err != nil {
-			return nil, rollback(tx, err)
-		}
-		canonicalPath = path
-		quarantined = canonicalPath + ".deleting-" + uuid.NewString()
-		if err := os.Rename(path, quarantined); err != nil && !errors.Is(err, os.ErrNotExist) {
+		switch {
+		case err == nil:
+			canonicalPath = path
+			quarantined = canonicalPath + ".deleting-" + uuid.NewString()
+			if err := os.Rename(path, quarantined); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					return nil, rollback(tx, err)
+				}
+				// Removed between the check and the rename: nothing to restore.
+				quarantined = ""
+			}
+		case errors.Is(err, os.ErrNotExist):
+		default:
 			return nil, rollback(tx, err)
 		}
 	}

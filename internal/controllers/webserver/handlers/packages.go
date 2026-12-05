@@ -274,7 +274,7 @@ func (h *Handler) packageErrorMessage(c echo.Context, err error) string {
 	case errors.Is(err, models.ErrPackageZIPNeedsAudience):
 		return i18n.T(ctx, "packages.err_zip_audience", i18n.Default("ZIP/script packages cannot be assigned to a profile, so they need a self-service audience"))
 	case errors.Is(err, models.ErrPackageEXENeedsProfile):
-		return i18n.T(ctx, "packages.err_exe_profile", i18n.Default("Assign this EXE package to a profile with an exe_install task before offering it in the self-service portal"))
+		return i18n.T(ctx, "packages.err_exe_profile", i18n.Default("An uploaded EXE is delivered through a profile. First click 'Assign to profile' on this package's row (or add it under Profiles), then choose its audience."))
 	case errors.Is(err, models.ErrPackageWingetIDRequired):
 		return i18n.T(ctx, "packages.err_winget_id_required", i18n.Default("The Winget ID is required for Winget packages"))
 	case errors.Is(err, models.ErrPackageWingetIDInvalid):
@@ -316,7 +316,7 @@ func (h *Handler) SetPackageSelfService(c echo.Context) error {
 			return h.renderPackageModalError(c, target, i18n.T(c.Request().Context(), "packages.not_found", i18n.Default("Package not found")))
 		}
 		if isAudienceError(err) {
-			return h.renderPackageModalError(c, target, h.packageErrorMessage(c, err))
+			return h.renderPackageCatalogError(c, commonInfo, target, err)
 		}
 		return h.renderPackageModalError(c, target, i18n.T(c.Request().Context(), "packages.self_service_failed", i18n.Default("Could not change the self-service audience")))
 	}
@@ -325,7 +325,25 @@ func (h *Handler) SetPackageSelfService(c echo.Context) error {
 	return c.String(http.StatusOK, "")
 }
 
+// renderPackageCatalogError renders a catalog validation error. An EXE package
+// that still needs a profile also gets a link to the profiles page, so the
+// administrator can fix it without searching the menu.
+func (h *Handler) renderPackageCatalogError(c echo.Context, commonInfo *partials.CommonInfo, target string, err error) error {
+	message := h.packageErrorMessage(c, err)
+	if errors.Is(err, models.ErrPackageEXENeedsProfile) {
+		ctx := c.Request().Context()
+		return h.renderPackageModalErrorWithLink(c, target, message,
+			partials.GetNavigationUrl(commonInfo, "/profiles"),
+			i18n.T(ctx, "packages.go_to_profiles", i18n.Default("Go to Profiles")))
+	}
+	return h.renderPackageModalError(c, target, message)
+}
+
 func (h *Handler) renderPackageModalError(c echo.Context, target string, message string) error {
+	return h.renderPackageModalErrorWithLink(c, target, message, "", "")
+}
+
+func (h *Handler) renderPackageModalErrorWithLink(c echo.Context, target, message, linkURL, linkLabel string) error {
 	c.Response().Header().Set(echo.HeaderContentType, echo.MIMETextHTML)
 	c.Response().Header().Set(echo.HeaderXContentTypeOptions, "nosniff")
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-cache")
@@ -335,7 +353,7 @@ func (h *Handler) renderPackageModalError(c echo.Context, target string, message
 	// handler keeps it open (HTMX still treats the 200 response as successful
 	// and swaps the alert into the target).
 	c.Response().Header().Set("X-Package-Validation", "error")
-	return packages_views.PackageModalError(message).Render(c.Request().Context(), c.Response().Writer)
+	return packages_views.PackageModalErrorWithLink(message, linkURL, linkLabel).Render(c.Request().Context(), c.Response().Writer)
 }
 
 func (h *Handler) newPackageUploadPath(filename string) (string, error) {
@@ -406,10 +424,10 @@ func (h *Handler) SavePackage(c echo.Context) error {
 	}
 	uploaded, uploadErr := c.FormFile("file")
 	if err := models.ValidatePackageSpec(pkgType, sourceType, sourceURL, uploadErr == nil && uploaded != nil); err != nil {
-		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
 	}
 	if err := h.Model.ValidateAudienceForPackage(c.Request().Context(), tenantID, pkgType, sourceType, uuid.Nil, audience); err != nil {
-		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
 	}
 
 	filePath := ""
@@ -511,7 +529,7 @@ func (h *Handler) SavePackage(c echo.Context) error {
 	)
 	if err != nil {
 		if isAudienceError(err) {
-			return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+			return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
 		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not create package: %v", err))
 	}
@@ -598,10 +616,10 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	replacement, replacementErr := c.FormFile("file")
 	hasFile := (replacementErr == nil && replacement != nil) || existingPkg.FilePath != ""
 	if err := models.ValidatePackageSpec(pkgType, sourceType, sourceURL, hasFile); err != nil {
-		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
 	}
 	if err := h.Model.ValidateAudienceForPackage(c.Request().Context(), tenantID, pkgType, sourceType, pkgID, audience); err != nil {
-		return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+		return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
 	}
 
 	filePath := existingPkg.FilePath
@@ -710,7 +728,7 @@ func (h *Handler) UpdatePackage(c echo.Context) error {
 	)
 	if err != nil {
 		if isAudienceError(err) {
-			return h.renderPackageModalError(c, errorTarget, h.packageErrorMessage(c, err))
+			return h.renderPackageCatalogError(c, commonInfo, errorTarget, err)
 		}
 		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("Could not update package: %v", err))
 	}
@@ -747,12 +765,26 @@ func (h *Handler) DeletePackage(c echo.Context) error {
 		return RenderError(c, partials.ErrorMessage(i18n.T(c.Request().Context(), "packages.invalid_package_id", i18n.Default("Invalid package ID")), false))
 	}
 
-	if _, err := h.Model.DeleteSelfServicePackageForTenant(c.Request().Context(), tenantID, pkgID, h.getPackagesDir()); err != nil {
-		message := i18n.T(c.Request().Context(), "packages.delete_failed", i18n.Default("Could not delete package"))
-		if errors.Is(err, models.ErrPackageInUse) {
-			message = i18n.T(c.Request().Context(), "packages.delete_in_use", i18n.Default("This package is assigned to one or more profiles"))
+	errorTarget := fmt.Sprintf("#delete-package-error-%s", pkgID)
+	ctx := c.Request().Context()
+	linked, err := h.Model.DeleteSelfServicePackageForTenant(ctx, tenantID, pkgID, h.getPackagesDir())
+	if err != nil {
+		log.Printf("[ERROR]: could not delete package %s: %v", pkgID, err)
+		switch {
+		case errors.Is(err, models.ErrPackageInUse):
+			message := i18n.T(ctx, "packages.delete_in_use", i18n.Default("This package is assigned to one or more profiles"))
+			if len(linked) > 0 {
+				names := make([]string, 0, len(linked))
+				for _, profile := range linked {
+					names = append(names, profile.Name)
+				}
+				message = fmt.Sprintf("%s: %s", message, strings.Join(names, ", "))
+			}
+			return h.renderPackageModalError(c, errorTarget, message)
+		case ent.IsNotFound(err):
+			return h.renderPackageModalError(c, errorTarget, i18n.T(ctx, "packages.not_found", i18n.Default("Package not found")))
 		}
-		return h.renderPackageModalError(c, fmt.Sprintf("#delete-package-error-%s", pkgID), message)
+		return h.renderPackageModalError(c, errorTarget, fmt.Sprintf("%s: %v", i18n.T(ctx, "packages.delete_failed", i18n.Default("Could not delete package")), err))
 	}
 	h.notifySelfServiceUpdate("delete", pkgID.String())
 
