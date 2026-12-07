@@ -74,14 +74,15 @@ func TestSoftwareCatalogColumnsAndRowActions(t *testing.T) {
 	allRow := rowFor(t, html, "All package")
 	require.Contains(t, allRow, ">All</span>")
 	require.Contains(t, allRow, `title="Workstations, Servers"`)
-	require.Contains(t, allRow, ">2</span>")
+	require.Contains(t, allRow, ">Workstations</a>")
+	require.Contains(t, allRow, ">Servers</a>")
 	require.Contains(t, allRow, "/api/v1/packages/download/"+all.ID.String())
 	require.Contains(t, allRow, "Remove from self-service")
 
 	selectedRow := rowFor(t, html, "Selected package")
 	require.Contains(t, selectedRow, "2 agents")
 	require.Contains(t, selectedRow, "Reception (pc-a), pc-b")
-	require.Contains(t, selectedRow, "—")
+	require.Contains(t, selectedRow, "Not assigned")
 	require.NotContains(t, selectedRow, "/api/v1/packages/download/", "download must be hidden when the file is missing")
 
 	noneRow := rowFor(t, html, "None package")

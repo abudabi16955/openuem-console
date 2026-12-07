@@ -361,3 +361,95 @@ func TestUploadedEXEProfileAssignmentAndEdit(t *testing.T) {
 	require.ErrorIs(t, model.CloneTask(created.ID, "Cross tenant", profileB.ID, 1), ErrPackageAssignmentUnsupported)
 	require.Equal(t, 1, client.Task.Query().CountX(ctx))
 }
+
+// A record whose managed file is already gone (for example removed by hand) must
+// still be deletable, otherwise the catalog row can never be cleaned up.
+func TestDeleteSelfServicePackageSucceedsWhenManagedFileIsMissing(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:missing-file-packages?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenant := client.Tenant.Create().SetDescription("Tenant").SaveX(ctx)
+	managed := t.TempDir()
+
+	missing := filepath.Join(managed, "gone.msi")
+	pkgID := uuid.MustParse(createTenantPackage(t, &model, tenant.ID, "Gone", missing, selfservicepackage.PackageTypeMsi))
+	profiles, err := model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, pkgID, managed)
+	require.NoError(t, err)
+	require.Empty(t, profiles)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenant.ID, pkgID)
+	require.Error(t, err, "the record must be removed")
+
+	// An existing file outside the managed directory is still rejected and left alone.
+	outside := filepath.Join(t.TempDir(), "outside.msi")
+	require.NoError(t, os.WriteFile(outside, []byte("outside"), 0o600))
+	outsideID := uuid.MustParse(createTenantPackage(t, &model, tenant.ID, "Outside", outside, selfservicepackage.PackageTypeMsi))
+	_, err = model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, outsideID, managed)
+	require.Error(t, err)
+	_, err = model.GetSelfServicePackageForTenant(ctx, tenant.ID, outsideID)
+	require.NoError(t, err, "the record must be kept")
+	require.FileExists(t, outside)
+
+	// A symlink is still rejected when the file is present.
+	target := filepath.Join(managed, "target.msi")
+	require.NoError(t, os.WriteFile(target, []byte("x"), 0o600))
+	link := filepath.Join(managed, "link.msi")
+	require.NoError(t, os.Symlink(target, link))
+	linkID := uuid.MustParse(createTenantPackage(t, &model, tenant.ID, "Link", link, selfservicepackage.PackageTypeMsi))
+	_, err = model.DeleteSelfServicePackageForTenant(ctx, tenant.ID, linkID, managed)
+	require.ErrorContains(t, err, "not a regular file")
+	require.FileExists(t, target)
+}
+
+// S-05: the packages list and the linked-profile lookup use the same scope. A package
+// of the global scope is only listed in the global scope, where its global profile is
+// found; a tenant context neither lists global packages nor counts global profiles, and
+// a tenant package cannot be assigned to a global profile (so no assignment is hidden).
+func TestPackageProfileBatchScopeMatchesPackageScope(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", "file:profile-batch-scope?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	model := Model{Client: client}
+	tenantX := client.Tenant.Create().SetDescription("X").SaveX(ctx)
+	globalProfile := client.Profile.Create().SetName("Global profile").SaveX(ctx)
+	tenantProfile := client.Profile.Create().SetName("Tenant X profile").AddTenantIDs(tenantX.ID).SaveX(ctx)
+	managed := t.TempDir()
+	globalFile := filepath.Join(managed, "global.msi")
+	tenantFile := filepath.Join(managed, "tenant.msi")
+	require.NoError(t, os.WriteFile(globalFile, []byte("g"), 0o600))
+	require.NoError(t, os.WriteFile(tenantFile, []byte("t"), 0o600))
+	globalPkg := uuid.MustParse(createTenantPackage(t, &model, -1, "GlobalPkg", globalFile, selfservicepackage.PackageTypeMsi))
+	tenantPkg := uuid.MustParse(createTenantPackage(t, &model, tenantX.ID, "TenantPkg", tenantFile, selfservicepackage.PackageTypeMsi))
+
+	require.NoError(t, model.AssignSelfServicePackageToProfile(ctx, -1, globalProfile.ID, globalPkg))
+	require.NoError(t, model.AssignSelfServicePackageToProfile(ctx, tenantX.ID, tenantProfile.ID, tenantPkg))
+	require.Error(t, model.AssignSelfServicePackageToProfile(ctx, tenantX.ID, globalProfile.ID, tenantPkg), "a tenant package cannot join a global profile")
+	require.Error(t, model.AssignSelfServicePackageToProfile(ctx, -1, tenantProfile.ID, globalPkg), "a global package cannot join a tenant profile")
+
+	names := func(profiles []*ent.Profile) []string {
+		out := make([]string, 0, len(profiles))
+		for _, p := range profiles {
+			out = append(out, p.Name)
+		}
+		return out
+	}
+	listed := func(tenantID int) []*ent.SelfServicePackage {
+		pkgs, err := model.GetSelfServicePackagesForTenant(ctx, tenantID)
+		require.NoError(t, err)
+		return pkgs
+	}
+
+	inTenant := listed(tenantX.ID)
+	require.Len(t, inTenant, 1, "global packages are not listed in a tenant context")
+	require.Equal(t, tenantPkg, inTenant[0].ID)
+	got, err := model.GetSelfServicePackageProfilesBatch(ctx, tenantX.ID, inTenant)
+	require.NoError(t, err)
+	require.Equal(t, []string{"Tenant X profile"}, names(got[tenantPkg]))
+
+	inGlobal := listed(-1)
+	require.Len(t, inGlobal, 1)
+	require.Equal(t, globalPkg, inGlobal[0].ID)
+	got, err = model.GetSelfServicePackageProfilesBatch(ctx, -1, inGlobal)
+	require.NoError(t, err)
+	require.Equal(t, []string{"Global profile"}, names(got[globalPkg]), "the global profile is found in the global scope")
+}

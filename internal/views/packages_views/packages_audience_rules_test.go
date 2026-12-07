@@ -20,7 +20,7 @@ func renderAudienceFields(t *testing.T, scope string, zip bool) string {
 	ctx, err := ctxi18n.WithLocale(context.Background(), "en")
 	require.NoError(t, err)
 	var out bytes.Buffer
-	require.NoError(t, PackageAudienceFields(scope, map[string]bool{}, nil, zip).Render(ctx, &out))
+	require.NoError(t, PackageAudienceFields(scope, map[string]bool{}, nil, zip, false).Render(ctx, &out))
 	return out.String()
 }
 
